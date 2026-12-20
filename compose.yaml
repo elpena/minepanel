@@ -1,0 +1,33 @@
+name: minepanel
+services:
+  manager:
+    build: .
+    image: minepanel-manager:local
+    container_name: minepanel
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PANEL_DATA: ${PANEL_DATA:-/srv/minepanel}
+      PANEL_CONTAINER: minepanel
+      GATEWAY_IMAGE: minepanel-gateway:local
+    ports:
+      - "${PANEL_BIND_IP:-127.0.0.1}:${PANEL_PORT:-8000}:8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${PANEL_DATA:-/srv/minepanel}
+        target: ${PANEL_DATA:-/srv/minepanel}
+        bind:
+          propagation: rslave
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  gateway:
+    profiles: [build]
+    image: minepanel-gateway:local
+    build: ./gateway

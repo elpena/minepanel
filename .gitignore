@@ -1,0 +1,12 @@
+.env
+.admin-password
+VERSION
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+runtime/
+.gradle/
+build/
+auth/**/build/
+*.jar

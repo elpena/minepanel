@@ -1,0 +1,2546 @@
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function resolveTheme(choice) {
+  if (choice === 'dark' || choice === 'light') return choice;
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function applyTheme() {
+  const choice = localStorage.getItem('mp-theme') || 'system';
+  const mode = resolveTheme(choice);
+  document.documentElement.setAttribute('data-theme', mode);
+  const btn = $('#theme-toggle');
+  if (btn) btn.textContent = mode === 'dark' ? '☀ Theme' : '☾ Theme';
+  const sel = $('#appearance-select');
+  if (sel) sel.value = choice;
+}
+
+applyTheme();
+window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener('change', () => {
+  if ((localStorage.getItem('mp-theme') || 'system') === 'system') applyTheme();
+});
+
+let fleet = [];
+let selected = null;
+let detailTab = 'overview';
+let currentPath = '.';
+let route = 'servers';
+let catalogCache = null;
+let versionsFeedCache = null;
+let libraryCache = [];
+let createSelectedMods = new Set();
+let libraryFilterEngine = '';
+let settingsCache = null;
+let consoleTimer = null;
+let metricsTimer = null;
+let metricsWindow = 300;
+let diagEdgeSid = null;
+let authed = false;
+
+function notice(message, isError = false) {
+  const el = $('#notice');
+  el.textContent = message || '';
+  el.classList.toggle('error', Boolean(isError));
+  el.hidden = !message;
+}
+
+async function api(path, options = {}) {
+  const headers = { ...options.headers };
+  if (options.body && !(options.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(options.body);
+  }
+  const res = await fetch('/api' + path, { ...options, headers });
+  let body;
+  try {
+    body = await res.json();
+  } catch {
+    body = {};
+  }
+  if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/session')) showLogin();
+    const detail = Array.isArray(body.detail)
+      ? body.detail.map(d => `${(d.loc || []).slice(1).join('.')}: ${d.msg}`).join('; ')
+      : body.detail || 'Request failed';
+    throw new Error(detail);
+  }
+  return body;
+}
+
+function showLogin() {
+  authed = false;
+  stopConsolePoll();
+  $('#login-view').hidden = false;
+  $('#app-view').hidden = true;
+  $('#nav-wrap').classList.add('hidden');
+  $('#pill-status').classList.add('hidden');
+  $('#pill-docker').classList.add('hidden');
+  $('#pill-disk').classList.add('hidden');
+  $('#pill-user').classList.add('hidden');
+  $('#pill-signout').classList.add('hidden');
+}
+
+function showAuthedChrome() {
+  authed = true;
+  $('#login-view').hidden = true;
+  $('#app-view').hidden = false;
+  $('#nav-wrap').classList.remove('hidden');
+  $('#pill-status').classList.remove('hidden');
+  $('#pill-docker').classList.remove('hidden');
+  $('#pill-disk').classList.remove('hidden');
+  $('#pill-user').classList.remove('hidden');
+  $('#pill-signout').classList.remove('hidden');
+}
+
+function stopConsolePoll() {
+  if (consoleTimer) {
+    clearInterval(consoleTimer);
+    consoleTimer = null;
+  }
+  if (metricsTimer) {
+    clearInterval(metricsTimer);
+    metricsTimer = null;
+  }
+}
+
+function cidrs(value) {
+  return String(value || '').split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function fmtBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n >= 1024 ** 3) return (n / 1024 ** 3).toFixed(2) + ' GiB';
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(1) + ' MiB';
+  return (n / 1024).toFixed(1) + ' KiB';
+}
+
+function updateTopPills(serversList, diag) {
+  const dot = $('#pill-status-dot');
+  const txt = $('#pill-status-text');
+  if (!serversList.length) {
+    dot.className = 'dot-indicator';
+    txt.textContent = 'No servers yet';
+  } else {
+    const running = serversList.filter(s => s.container_status === 'running').length;
+    if (running > 0) {
+      dot.className = 'dot-indicator green';
+      txt.textContent = `${running} of ${serversList.length} running`;
+    } else {
+      dot.className = 'dot-indicator';
+      txt.textContent = 'No servers running';
+    }
+  }
+  const dp = $('#pill-docker');
+  if (diag && diag.docker && diag.docker.ok) {
+    dp.classList.remove('danger');
+    dp.textContent = 'Docker: healthy';
+  } else {
+    dp.classList.add('danger');
+    dp.textContent = 'Docker: unreachable';
+  }
+  const diskPill = $('#pill-disk');
+  if (diskPill && diag && diag.disk) {
+    const stState = diag.storage?.state || 'healthy';
+    diskPill.classList.remove('danger', 'warn');
+    if (stState === 'critical') diskPill.classList.add('danger');
+    else if (stState === 'warning') diskPill.classList.add('warn');
+    diskPill.textContent = `Disk: ${fmtBytes(diag.disk.free)} free`;
+  }
+}
+
+function addPortRow(container, data = { host: 25565, target: 25565, protocol: 'tcp' }) {
+  const row = $('#port-row-tpl').content.firstElementChild.cloneNode(true);
+  row.querySelector('.port-host').value = data.host;
+  row.querySelector('.port-target').value = data.target;
+  row.querySelector('.port-protocol').value = data.protocol;
+  row.querySelector('.remove').onclick = () => row.remove();
+  container.append(row);
+  return row;
+}
+
+function portsFrom(container) {
+  return [...container.querySelectorAll('.port-row')].map(r => ({
+    host: Number(r.querySelector('.port-host').value),
+    target: Number(r.querySelector('.port-target').value),
+    protocol: r.querySelector('.port-protocol').value,
+  }));
+}
+
+function attachMojangBlur(nameInput, uuidInput) {
+  nameInput.addEventListener('blur', async () => {
+    const name = nameInput.value.trim();
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(name) || uuidInput.value.trim()) return;
+    try {
+      const res = await api(`/mojang/${encodeURIComponent(name)}`);
+      if (!uuidInput.value.trim()) uuidInput.value = res.uuid || '';
+    } catch {
+      // Optional auto-fill; user can type UUID manually or leave blank.
+    }
+  });
+}
+
+function addPlayerRow(container) {
+  const row = $('#player-row-tpl').content.firstElementChild.cloneNode(true);
+  row.querySelector('.remove').onclick = () => row.remove();
+  attachMojangBlur(row.querySelector('.player-name'), row.querySelector('.player-uuid'));
+  container.append(row);
+  return row;
+}
+
+function playersFrom(container) {
+  return [...container.querySelectorAll('.player-row')].map(r => ({
+    name: r.querySelector('.player-name').value.trim(),
+    uuid: r.querySelector('.player-uuid').value.trim(),
+    email: r.querySelector('.player-email').value.trim(),
+    password: r.querySelector('.player-password').value,
+  }));
+}
+
+function parseRoute() {
+  const h = location.hash.replace(/^#\/?/, '').trim();
+  if (['servers', 'downloads', 'diagnostics', 'settings'].includes(h)) return h;
+  return 'servers';
+}
+
+function setRoute(nextRoute) {
+  route = nextRoute;
+  if (location.hash !== `#/${route}`) location.hash = `#/${route}`;
+  $$('.nav-item[data-route]').forEach(btn => btn.classList.toggle('active', btn.dataset.route === route));
+  $('#page-servers').hidden = route !== 'servers';
+  $('#page-downloads').hidden = route !== 'downloads';
+  $('#page-diagnostics').hidden = route !== 'diagnostics';
+  $('#page-settings').hidden = route !== 'settings';
+
+  const titles = {
+    servers: ['Servers', 'Provision and manage isolated Minecraft Java containers.'],
+    downloads: ['Mod library', 'Upload reusable mods & plugins, manage compatibility, and view built-in login adapters.'],
+    diagnostics: ['Diagnostics', 'Docker health, managed containers, storage, and edge gateway logs.'],
+    settings: ['Settings & Access', 'Administrator security, global network policy, backup defaults, and fixed volumes.'],
+  };
+  const [title, sub] = titles[route];
+  $('#page-title').textContent = title;
+  $('#page-subtitle').textContent = sub;
+  $('#refresh-note').textContent = route === 'servers' ? 'Auto-refresh every 7 s' : 'Manual refresh';
+  if (route !== 'servers') stopConsolePoll();
+}
+
+async function loadHealth() {
+  try {
+    const h = await fetch('/api/health').then(r => r.json());
+    if (h.version) $('#app-version').textContent = 'v' + h.version;
+  } catch {}
+}
+
+async function ensureCatalog() {
+  if (!catalogCache) catalogCache = await api('/downloads');
+  return catalogCache;
+}
+
+async function fetchLibrary() {
+  libraryCache = await api('/library/mods');
+  return libraryCache;
+}
+
+async function ensureVersionsFeed(force = false) {
+  if (!versionsFeedCache || force) {
+    versionsFeedCache = await api('/versions' + (force ? '?refresh=true' : ''));
+  }
+  return versionsFeedCache;
+}
+
+function getEngineBuildMeta(engine, mc) {
+  const feed = versionsFeedCache;
+  const ex = feed?.engine_examples?.[engine];
+  const recMap = feed?.recommended_builds?.[engine] || {};
+  const rec = recMap[mc] || recMap['*'] || ex?.example || '';
+  if (engine === 'VANILLA') {
+    return {
+      label: 'Server build',
+      placeholder: 'Not used for Vanilla (leave empty)',
+      hint: 'Vanilla downloads the official Mojang server JAR automatically.',
+      suggestion: '',
+      disabled: true,
+    };
+  }
+  if (engine === 'SPONGEVANILLA') {
+    const sug = rec || `${mc || '1.21.1'}-12.0.3`;
+    return {
+      label: 'Sponge distribution build (Required)',
+      placeholder: `Required — e.g. ${sug}`,
+      hint: `Required format: <mc>-<sponge_api_version>, e.g. ${sug}.`,
+      suggestion: sug,
+      disabled: false,
+    };
+  }
+  if (engine === 'FORGE') {
+    const sug = rec || '52.1.0';
+    return {
+      label: 'Forge loader build',
+      placeholder: `Optional: recommended (e.g. ${sug})`,
+      hint: `Leave empty for recommended Forge, or enter build number only (e.g. ${sug} for MC ${mc || '1.21.1'} — without "${mc || '1.21.1'}-").`,
+      suggestion: sug,
+      disabled: false,
+    };
+  }
+  if (engine === 'NEOFORGE') {
+    const sug = rec || '21.1.268';
+    return {
+      label: 'NeoForge loader build',
+      placeholder: `Optional: latest (e.g. ${sug})`,
+      hint: `Leave empty for latest NeoForge release, or enter build version (e.g. ${sug}).`,
+      suggestion: sug,
+      disabled: false,
+    };
+  }
+  if (engine === 'FABRIC') {
+    const sug = rec || '0.20.1';
+    return {
+      label: 'Fabric Loader version',
+      placeholder: `Optional: latest (e.g. ${sug})`,
+      hint: `Leave empty for latest stable Fabric Loader, or enter loader version (e.g. ${sug}).`,
+      suggestion: sug,
+      disabled: false,
+    };
+  }
+  if (engine === 'QUILT') {
+    return {
+      label: 'Quilt Loader version',
+      placeholder: 'Optional: latest (e.g. 0.28.1)',
+      hint: 'Leave empty for latest Quilt Loader, or enter loader version (e.g. 0.28.1).',
+      suggestion: '0.28.1',
+      disabled: false,
+    };
+  }
+  return {
+    label: 'Paper build number',
+    placeholder: 'Optional: latest (e.g. 130)',
+    hint: 'Leave empty for latest stable PaperMC build, or enter an integer build number (e.g. 130).',
+    suggestion: '130',
+    disabled: false,
+  };
+}
+
+function populateVersionSelect(selectEl, customInputEl, engine, preferredVersion) {
+  const feed = versionsFeedCache;
+  const allReleases = feed?.releases || [{ id: '1.21.4', java: 21 }, { id: '1.21.1', java: 21 }, { id: '1.20.1', java: 17 }];
+  const engineFiltered = feed?.by_engine?.[engine];
+  let list = allReleases;
+  if (Array.isArray(engineFiltered) && engineFiltered.length) {
+    const allowed = new Set(engineFiltered);
+    const filtered = allReleases.filter(r => allowed.has(r.id));
+    if (filtered.length) list = filtered;
+  }
+  const latestId = feed?.latest_release || list[0]?.id || '1.21.1';
+  const prev = preferredVersion || customInputEl.value.trim() || '1.21.1';
+
+  selectEl.innerHTML = '';
+  let matched = false;
+  for (const rel of list) {
+    const opt = document.createElement('option');
+    opt.value = rel.id;
+    const tags = [];
+    if (rel.id === latestId) tags.push('latest');
+    if (rel.released) tags.push(rel.released);
+    tags.push(`Java ${rel.java}`);
+    opt.textContent = `${rel.id} (${tags.join(' · ')})`;
+    if (rel.id === prev) {
+      opt.selected = true;
+      matched = true;
+    }
+    selectEl.append(opt);
+  }
+  const customOpt = document.createElement('option');
+  customOpt.value = '__custom__';
+  customOpt.textContent = 'Custom version…';
+  if (!matched && prev) {
+    // If previous version wasn't in filtered list, select first available valid version unless user explicitly chose custom
+    if (selectEl.options.length > 0) {
+      selectEl.options[0].selected = true;
+      customInputEl.value = selectEl.options[0].value;
+      customInputEl.classList.add('hidden');
+    } else {
+      customOpt.selected = true;
+      customInputEl.classList.remove('hidden');
+    }
+  } else {
+    customInputEl.value = selectEl.value;
+    customInputEl.classList.add('hidden');
+  }
+  selectEl.append(customOpt);
+}
+
+function autoSyncJavaForMc(mc, javaSelectEl) {
+  const rel = (versionsFeedCache?.releases || []).find(r => r.id === mc);
+  if (rel && rel.java && javaSelectEl) {
+    javaSelectEl.value = String(rel.java);
+  }
+}
+
+function mcPatternMatches(patterns, mc) {
+  if (!Array.isArray(patterns) || !patterns.length) return true;
+  for (const raw of patterns) {
+    const pat = String(raw || '').trim();
+    if (!pat || pat === '*') return true;
+    if (pat.endsWith('.*') || pat.endsWith('.x')) {
+      const prefix = pat.slice(0, -2);
+      if (mc === prefix || mc.startsWith(prefix + '.')) return true;
+    } else if (pat === mc) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isModCompatible(mod, engine, mc) {
+  if (!(mod.engines || []).includes(engine)) return false;
+  return mcPatternMatches(mod.mc_versions, mc);
+}
+
+function sideLabel(side) {
+  if (side === 'server') return 'Server only';
+  if (side === 'client') return 'Client only';
+  return 'Client + Server';
+}
+
+function verCompare(a, b) {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va !== vb) return va - vb;
+  }
+  return 0;
+}
+
+function checkCatalogSupport(engine, mc) {
+  if (!catalogCache) return { ok: false, msg: 'Loading catalog…' };
+  if (engine === 'VANILLA') return { ok: false, msg: 'Vanilla cannot load mods; choose Paper or Fabric for mod login.' };
+  const map = { FABRIC: 'fabric', QUILT: 'fabric', FORGE: 'forge', NEOFORGE: 'neoforge', PAPER: 'paper', SPONGEVANILLA: 'sponge' };
+  const loader = map[engine];
+  if (!loader) return { ok: false, msg: `Unsupported engine ${engine}` };
+  const entry = (catalogCache.entries || []).find(e => {
+    if (e.loader !== loader) return false;
+    if (Array.isArray(e.mc)) return e.mc.includes(mc);
+    if (e.mc_min) return /^\d+(\.\d+)*$/.test(mc) && verCompare(mc, e.mc_min) >= 0;
+    return false;
+  });
+  if (entry) {
+    return {
+      ok: true,
+      msg: `Supported (${entry.loader} · Java ${entry.min_java}+ · jars: ${(entry.jars || []).join(', ')})`,
+    };
+  }
+  const unsup = (catalogCache.unsupported || []).find(u => u.loader === loader && u.mc === mc);
+  return {
+    ok: false,
+    msg: unsup ? `Unsupported (${unsup.reason})` : `No adapter built for ${engine} ${mc}`,
+  };
+}
+
+function updateCreateModHint() {
+  const engine = $('#c-engine').value;
+  const mc = $('#c-version').value.trim();
+  const req = $('#c-auth-yes').checked;
+  const el = $('#c-mod-support');
+  const badge = $('#c-auth-badge');
+  const info = checkCatalogSupport(engine, mc);
+  if (badge) {
+    badge.textContent = info.ok ? 'Login mod ready' : 'Unavailable for selection';
+    badge.className = 'badge-pill ' + (info.ok ? 'allow' : 'deny');
+  }
+  if (!req) {
+    el.textContent = info.ok
+      ? `Standard Mojang online-mode + whitelist selected. (${info.msg})`
+      : 'Standard Mojang online-mode + whitelist selected.';
+  } else {
+    el.textContent = info.msg;
+  }
+
+  const bMeta = getEngineBuildMeta(engine, mc);
+  const bLabel = $('#c-build-label');
+  const bInput = $('#c-engine-version');
+  const bHint = $('#c-build-hint');
+  const bList = $('#c-build-datalist');
+  if (bLabel && bInput && bHint) {
+    bLabel.textContent = bMeta.label;
+    bInput.placeholder = bMeta.placeholder;
+    bInput.disabled = bMeta.disabled;
+    if (bMeta.disabled) bInput.value = '';
+    if (engine === 'SPONGEVANILLA' && !bInput.value && bMeta.suggestion) {
+      bInput.value = bMeta.suggestion;
+    }
+    bHint.textContent = bMeta.hint;
+    if (bList) {
+      bList.innerHTML = bMeta.suggestion ? `<option value="${esc(bMeta.suggestion)}"></option>` : '';
+    }
+  }
+
+  renderCreateCascadeMenu(engine, mc);
+}
+
+function renderCreateCascadeMenu(engine, mc) {
+  const wrap = $('#c-cascade-wrap');
+  const listEl = $('#c-library-mods');
+  const subEl = $('#c-cascade-sub');
+  if (!wrap || !listEl) return;
+  if (engine === 'VANILLA') {
+    subEl.textContent = 'Vanilla servers cannot load mods or plugins. Select Fabric, Forge, NeoForge, Paper, Quilt, or Sponge to attach library mods.';
+    listEl.innerHTML = '<p class="hint">Switch Engine above to view compatible library mods.</p>';
+    return;
+  }
+  const compat = (libraryCache || []).filter(m => isModCompatible(m, engine, mc));
+  subEl.textContent = `Showing ${compat.length} compatible mod${compat.length === 1 ? '' : 's'} for ${engine} ${mc || '*'}.`;
+  if (!compat.length) {
+    listEl.innerHTML = `<p class="hint">No uploaded library mods match <strong>${esc(engine)} ${esc(mc)}</strong> yet. Upload reusable JARs in <strong>Mod library</strong>.</p>`;
+    return;
+  }
+  const groups = [
+    ['both', 'Client + Server mods (bundled into player modpack .zip)'],
+    ['server', 'Server-only mods / plugins'],
+    ['client', 'Client-only mods (bundled into player modpack .zip)'],
+  ];
+  listEl.innerHTML = groups.map(([sideKey, heading]) => {
+    const items = compat.filter(m => m.side === sideKey);
+    if (!items.length) return '';
+    return `
+      <div class="cascade-group">
+        <div class="cascade-group-head">
+          <span>${esc(heading)}</span>
+          <span>${items.length}</span>
+        </div>
+        ${items.map(m => `
+          <label class="cascade-item">
+            <span class="cascade-item-left">
+              <input type="checkbox" class="c-lib-check" value="${esc(m.id)}" ${createSelectedMods.has(m.id) ? 'checked' : ''}>
+              <span><strong>${esc(m.name)}</strong> <small class="hint">(${esc(m.filename)})</small></span>
+            </span>
+            <span class="row-gap">
+              <span class="badge-pill">${esc((m.mc_versions || ['*']).join(', '))}</span>
+              <span class="badge-pill">${fmtBytes(m.bytes)}</span>
+            </span>
+          </label>
+        `).join('')}
+      </div>
+    `;
+  }).join('');
+
+  listEl.querySelectorAll('.c-lib-check').forEach(chk => {
+    chk.onchange = () => {
+      if (chk.checked) createSelectedMods.add(chk.value);
+      else createSelectedMods.delete(chk.value);
+    };
+  });
+}
+
+async function openCreateDialog() {
+  notice('');
+  try {
+    const [cat, st, slots] = await Promise.all([
+      ensureCatalog(),
+      api('/settings'),
+      api('/storage/slots'),
+      fetchLibrary(),
+      ensureVersionsFeed(),
+    ]);
+    catalogCache = cat;
+    settingsCache = st;
+    $('#c-backup-interval').value = st.backup_defaults?.interval_hours ?? 0;
+    $('#c-backup-keep').value = st.backup_defaults?.keep ?? 10;
+
+    populateVersionSelect($('#c-version-select'), $('#c-version'), $('#c-engine').value, $('#c-version').value);
+    autoSyncJavaForMc($('#c-version').value, $('#c-java'));
+
+    const sel = $('#c-fixed-slot');
+    sel.innerHTML = '<option value="">Create a new slot automatically</option>';
+    for (const sl of slots) {
+      if (!sl.server_id && sl.mounted) {
+        const opt = document.createElement('option');
+        opt.value = sl.name;
+        opt.textContent = `${sl.name} (${fmtBytes(sl.total_bytes)})`;
+        sel.append(opt);
+      }
+    }
+    updateCreateModHint();
+  } catch (err) {
+    notice(err.message, true);
+  }
+  $('#create-dialog').showModal();
+}
+
+async function refreshCurrentView() {
+  try {
+    const [serversRes, diagRes] = await Promise.all([
+      api('/servers'),
+      api('/diagnostics').catch(() => ({ docker: { ok: false } })),
+    ]);
+    showAuthedChrome();
+    fleet = serversRes;
+    updateTopPills(fleet, diagRes);
+    if (route === 'servers') {
+      renderServers();
+    } else if (route === 'downloads') {
+      await renderDownloadsPage();
+    } else if (route === 'diagnostics') {
+      await renderDiagnosticsPage(diagRes);
+    } else if (route === 'settings') {
+      await renderSettingsPage();
+    }
+  } catch (err) {
+    if (err.message !== 'Sign in required') notice(err.message, true);
+  }
+}
+
+function renderServers() {
+  const running = fleet.filter(s => s.container_status === 'running').length;
+  const totalRam = fleet.reduce((acc, s) => acc + (s.spec.memory_mb || 0), 0) / 1024;
+  $('#stats').innerHTML = `
+    <div class="stat-card"><small>Total servers</small><strong>${fleet.length}<span>worlds</span></strong></div>
+    <div class="stat-card"><small>Online now</small><strong>${running}<span>running</span></strong></div>
+    <div class="stat-card"><small>Allocated memory</small><strong>${totalRam.toFixed(1)}<span>GiB RAM</span></strong></div>
+  `;
+
+  if (!fleet.length) {
+    $('#servers-grid').innerHTML = `
+      <div class="empty-state">
+        <h2>No servers yet</h2>
+        <p class="hint">Click <strong>Create server</strong> in the navigation bar to provision your first world.</p>
+      </div>`;
+    $('#server-detail').hidden = true;
+    selected = null;
+    return;
+  }
+
+  $('#servers-grid').innerHTML = fleet.map(s => {
+    const port = s.spec.ports.find(p => p.target === 25565 && p.protocol === 'tcp')?.host ?? '—';
+    const badgeCls = s.state.startsWith('error') ? 'error' : (s.container_status === 'running' ? 'running' : '');
+    const selCls = selected === s.id ? 'selected' : '';
+    return `
+      <article class="server-card ${selCls}">
+        <div class="server-card-top">
+          <span class="status-badge ${badgeCls}">${esc(s.container_status)}</span>
+          <span class="hint">${esc(s.state)}</span>
+        </div>
+        <div>
+          <h3>${esc(s.spec.name)}</h3>
+          <div class="server-meta">${esc(s.spec.engine)} · ${esc(s.spec.version)} · Java ${esc(s.spec.java)}</div>
+        </div>
+        <div class="metrics-row">
+          <span>${(s.spec.memory_mb / 1024).toFixed(1)} GiB RAM</span>
+          <span>${esc(s.spec.cpus)} CPU</span>
+          <span>${s.spec.storage === 'fixed' ? esc(s.spec.storage_gb) + ' GiB Fixed' : 'Dynamic'}</span>
+        </div>
+        <div class="server-card-foot">
+          <code>:${esc(port)}</code>
+          <div class="row-gap">
+            ${s.join?.has_modpack ? `<a class="btn sm" href="${esc(s.join.modpack_url)}" title="Download Player Pack (.zip) with engine installer + client mods">⇩ Modpack</a>` : ''}
+            <button type="button" class="btn sm manage-btn" data-id="${esc(s.id)}">Manage</button>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  $$('.manage-btn').forEach(btn => {
+    btn.onclick = () => {
+      selected = btn.dataset.id;
+      detailTab = 'overview';
+      currentPath = '.';
+      renderServers();
+      renderDetail();
+      $('#server-detail').scrollIntoView({ behavior: 'smooth' });
+    };
+  });
+
+  if (selected) {
+    const exists = fleet.some(s => s.id === selected);
+    if (!exists) {
+      selected = null;
+      $('#server-detail').hidden = true;
+      stopConsolePoll();
+    } else if (detailTab === 'overview') {
+      renderDetail();
+    }
+  }
+}
+
+async function renderDetail() {
+  stopConsolePoll();
+  const s = fleet.find(item => item.id === selected);
+  const panel = $('#server-detail');
+  if (!s) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  panel.innerHTML = `
+    <div class="row-between">
+      <div>
+        <div class="hint">Server ID: <code>${esc(s.id)}</code> · ${esc(s.state)} · ${esc(s.container_status)}</div>
+        <h2>${esc(s.spec.name)}</h2>
+      </div>
+      <div class="row-gap">
+        <button type="button" class="btn sm srv-act" data-act="start">Start</button>
+        <button type="button" class="btn sm srv-act" data-act="stop" title="Stops game only; SFTP stays running">Stop (game)</button>
+        <button type="button" class="btn sm srv-act" data-act="restart">Restart</button>
+        <button type="button" class="btn sm srv-act" data-act="backup">Backup</button>
+        ${s.state.startsWith('error') ? '<button type="button" class="btn sm primary srv-act" data-act="retry">Retry</button>' : ''}
+      </div>
+    </div>
+    <nav class="detail-tabs">
+      ${['overview', 'monitoring', 'mods', 'console', 'files', 'players', 'access', 'backups', 'settings'].map(t =>
+        `<button type="button" class="detail-tab ${detailTab === t ? 'selected' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`
+      ).join('')}
+    </nav>
+    <div id="detail-body"></div>
+  `;
+
+  $$('.srv-act').forEach(btn => {
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await api(`/servers/${s.id}/actions/${btn.dataset.act}`, { method: 'POST' });
+        notice(`Action queued: ${btn.dataset.act}`);
+        await refreshCurrentView();
+      } catch (err) {
+        notice(err.message, true);
+        btn.disabled = false;
+      }
+    };
+  });
+
+  $$('.detail-tab').forEach(btn => {
+    btn.onclick = () => {
+      detailTab = btn.dataset.tab;
+      renderDetail();
+    };
+  });
+
+  const body = $('#detail-body');
+  try {
+    if (detailTab === 'overview') await renderTabOverview(s, body);
+    else if (detailTab === 'monitoring') await renderTabMonitoring(s, body);
+    else if (detailTab === 'mods') await renderTabMods(s, body);
+    else if (detailTab === 'console') await renderTabConsole(s, body);
+    else if (detailTab === 'files') await renderTabFiles(s, body);
+    else if (detailTab === 'players') await renderTabPlayers(s, body);
+    else if (detailTab === 'access') renderTabAccess(s, body);
+    else if (detailTab === 'backups') await renderTabBackups(s, body);
+    else if (detailTab === 'settings') await renderTabServerSettings(s, body);
+  } catch (err) {
+    notice(err.message, true);
+  }
+}
+
+async function renderTabOverview(s, body) {
+  const sftpDesc = (s.spec.sftp_key || s.spec.has_sftp_password)
+    ? `minecraft · port ${s.spec.sftp_port} (${s.spec.sftp_key ? 'SSH key' : ''}${s.spec.sftp_key && s.spec.has_sftp_password ? ' + ' : ''}${s.spec.has_sftp_password ? 'password' : ''})`
+    : 'Not configured';
+  const packJars = s.join?.modpack_jars || [];
+  const inst = s.join?.installer;
+  const modpackParts = [];
+  if (s.join?.has_modpack) {
+    const labelSuffix = `${inst ? 'Installer + ' : ''}${packJars.length} JAR${packJars.length === 1 ? '' : 's'}`;
+    modpackParts.push(`<a class="btn primary sm" href="${esc(s.join.modpack_url)}">⇩ Download Player Pack (.zip) (${labelSuffix})</a>`);
+  }
+  if (inst && inst.url) {
+    modpackParts.push(`<a class="btn sm" href="${esc(inst.url)}">⚙ ${esc(inst.label)}</a>`);
+  }
+  for (const j of (s.join?.client_jars || [])) {
+    modpackParts.push(`<a class="btn sm" href="/downloads/${encodeURIComponent(j)}">${esc(j)}</a>`);
+  }
+  const modpackSection = modpackParts.length
+    ? `<div class="row-gap">${modpackParts.join(' ')}</div>`
+    : '<span class="hint">None required</span>';
+  body.innerHTML = `
+    <div class="row-between monitor-jump">
+      <span class="hint">Live CPU, RAM, disk, network, tick/frame and ticket latency graphs.</span>
+      <button type="button" class="btn sm" id="ov-monitoring">Open live monitoring →</button>
+    </div>
+    <div class="kv-grid">
+      <div class="kv-box"><small>Join address</small><strong><code>${esc(s.join?.address || '')}</code></strong></div>
+      <div class="kv-box"><small>Client authentication</small><strong>${s.spec.require_mod ? 'Whitelist + MinePanel mod' : 'Mojang online + whitelist'}</strong></div>
+      <div class="kv-box"><small>Player modpack &amp; client JARs</small><div>${modpackSection}</div></div>
+      <div class="kv-box"><small>Network &amp; SFTP</small><strong><code>mp-${esc(s.id)}</code> · ${esc(sftpDesc)}</strong></div>
+      <div class="kv-box"><small>Published ports</small><strong>${esc(s.spec.ports.map(p => `${p.host}->${p.target}/${p.protocol}`).join(', '))}</strong></div>
+      <div class="kv-box"><small>Storage</small><strong>${s.spec.storage === 'fixed' ? `Fixed (${esc(s.spec.fixed_slot)}, ${esc(s.spec.storage_gb)} GiB)` : 'Dynamic'}</strong></div>
+    </div>
+    <h3>Recent logs</h3>
+    <pre class="log-box" id="overview-logs">Loading…</pre>
+  `;
+  const ovMon = $('#ov-monitoring');
+  if (ovMon) ovMon.onclick = () => { detailTab = 'monitoring'; renderDetail(); };
+  try {
+    const out = await api(`/servers/${s.id}/logs?tail=120`);
+    const el = $('#overview-logs');
+    if (el) {
+      el.textContent = out.logs || 'No logs yet.';
+      el.scrollTop = el.scrollHeight;
+    }
+  } catch {
+    const el = $('#overview-logs');
+    if (el) el.textContent = 'Logs will appear once the game container starts.';
+  }
+}
+
+/* ---------- Monitoring (pure SVG, CSP-safe: no inline styles) ---------- */
+
+function fmtRate(bps) {
+  const n = Number(bps || 0);
+  if (n >= 1024 ** 2) return (n / 1024 ** 2).toFixed(2) + ' MiB/s';
+  if (n >= 1024) return (n / 1024).toFixed(1) + ' KiB/s';
+  return n.toFixed(0) + ' B/s';
+}
+
+function fmtMs(v) {
+  if (v === null || v === undefined) return '—';
+  const n = Number(v);
+  return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + ' ms';
+}
+
+function fmtClock(t) {
+  const d = new Date(t * 1000);
+  return d.toTimeString().slice(0, 8);
+}
+
+function buildSvgChart({ points, series, yMax, yFmt, threshold, windowSec }) {
+  const W = 520, H = 170, L = 56, R = 510, T = 12, B = 140;
+  const pw = R - L, ph = B - T;
+  const now = points.length ? points[points.length - 1].t : Date.now() / 1000;
+  const t0 = now - windowSec;
+  let max = yMax;
+  if (!max) {
+    max = 0;
+    for (const sr of series) for (const p of points) { const v = p[sr.key]; if (v != null && v > max) max = v; }
+    max = max > 0 ? max * 1.25 : 1;
+  }
+  const x = t => L + Math.max(0, Math.min(1, (t - t0) / windowSec)) * pw;
+  const y = v => B - Math.max(0, Math.min(1, v / max)) * ph;
+  let svg = `<svg class="metric-svg" viewBox="0 0 ${W} ${H}" role="img">`;
+  for (const f of [0, 0.5, 1]) {
+    const gy = (B - f * ph).toFixed(1);
+    svg += `<line class="chart-grid" x1="${L}" y1="${gy}" x2="${R}" y2="${gy}"/>`;
+    svg += `<text class="chart-axis-text" x="${L - 6}" y="${(Number(gy) + 3).toFixed(1)}" text-anchor="end">${esc(yFmt(max * f))}</text>`;
+  }
+  const labels = [[L, t0, 'start'], [L + pw / 2, t0 + windowSec / 2, 'middle'], [R, now, 'end']];
+  for (const [lx, lt, anchor] of labels) {
+    svg += `<text class="chart-axis-text" x="${lx}" y="${H - 12}" text-anchor="${anchor}">${esc(fmtClock(lt))}</text>`;
+  }
+  if (threshold && threshold.value <= max) {
+    const ty = y(threshold.value).toFixed(1);
+    svg += `<line class="chart-thresh-danger" x1="${L}" y1="${ty}" x2="${R}" y2="${ty}"/>`;
+    svg += `<text class="chart-thresh-text" x="${R - 4}" y="${(Number(ty) - 4).toFixed(1)}" text-anchor="end">${esc(threshold.label)}</text>`;
+  }
+  for (const sr of series) {
+    const pts = points.filter(p => p[sr.key] != null && p.t >= t0);
+    if (!pts.length) continue;
+    if (pts.length === 1) {
+      const py = y(pts[0][sr.key]).toFixed(1);
+      svg += `<line class="${sr.line}" x1="${(R - 24)}" y1="${py}" x2="${R}" y2="${py}"/>`;
+      svg += `<circle class="${sr.dot || 'chart-dot'}" cx="${R}" cy="${py}" r="3.5"/>`;
+      continue;
+    }
+    const coords = pts.map(p => `${x(p.t).toFixed(1)},${y(p[sr.key]).toFixed(1)}`);
+    if (sr.area) {
+      svg += `<path class="${sr.area}" d="M${x(pts[0].t).toFixed(1)},${B} L${coords.join(' L')} L${x(pts[pts.length - 1].t).toFixed(1)},${B} Z"/>`;
+    }
+    svg += `<polyline class="${sr.line}" points="${coords.join(' ')}"/>`;
+    const last = pts[pts.length - 1];
+    svg += `<circle class="${sr.dot || 'chart-dot'}" cx="${x(last.t).toFixed(1)}" cy="${y(last[sr.key]).toFixed(1)}" r="3"/>`;
+  }
+  return svg + '</svg>';
+}
+
+function seriesStats(points, key) {
+  const vals = points.map(p => p[key]).filter(v => v != null);
+  if (!vals.length) return { avg: null, peak: null };
+  return { avg: vals.reduce((a, b) => a + b, 0) / vals.length, peak: Math.max(...vals) };
+}
+
+function chartCard(id, title, legend) {
+  return `
+    <article class="chart-card">
+      <div class="chart-head">
+        <h4>${esc(title)}</h4>
+        <div class="chart-legend">${legend.map(([cls, label]) => `<span><i class="legend-dot ${cls}"></i>${esc(label)}</span>`).join('')}</div>
+      </div>
+      <div id="${id}-extra"></div>
+      <div id="${id}" class="chart-body"></div>
+      <div id="${id}-foot" class="chart-foot"></div>
+    </article>`;
+}
+
+async function renderTabMonitoring(s, body) {
+  body.innerHTML = `
+    <div class="monitor-toolbar">
+      <span id="mon-status" class="hint">Loading telemetry…</span>
+      <div class="row-gap">
+        <div class="seg-group">
+          ${[[300, '5m'], [900, '15m'], [1800, '30m']].map(([w, l]) =>
+            `<button type="button" class="btn sm mon-win ${metricsWindow === w ? 'primary' : ''}" data-win="${w}">${l}</button>`).join('')}
+        </div>
+        <button type="button" class="btn sm" id="mon-refresh">Refresh</button>
+      </div>
+    </div>
+    <div class="monitor-kpi-grid" id="mon-kpis"></div>
+    <div class="monitor-charts-grid">
+      ${chartCard('ch-cpu', 'CPU usage (% of allocated cores)', [['lg-primary', 'CPU']])}
+      ${chartCard('ch-mem', 'RAM usage', [['lg-green', 'Working set']])}
+      ${chartCard('ch-disk', 'Disk capacity & block I/O', [['lg-blue', 'Read'], ['lg-amber', 'Write']])}
+      ${chartCard('ch-net', 'Network throughput', [['lg-green', 'RX ↓'], ['lg-blue', 'TX ↑']])}
+      ${chartCard('ch-tick', 'Tick & frame latency', [['lg-primary', 'Avg tick (MSPT)'], ['lg-amber', 'P95 spike']])}
+      ${chartCard('ch-lat', 'Ticket & ping latency', [['lg-blue', 'Ping / probe'], ['lg-green', 'Auth ticket']])}
+    </div>
+  `;
+
+  $$('.mon-win').forEach(btn => {
+    btn.onclick = () => {
+      metricsWindow = Number(btn.dataset.win);
+      $$('.mon-win').forEach(b => b.classList.toggle('primary', b === btn));
+      pull();
+    };
+  });
+  $('#mon-refresh').onclick = () => pull();
+
+  const setHtml = (sel, html) => { const el = $(sel); if (el) el.innerHTML = html; };
+
+  function kpi(label, value, sub) {
+    return `<div class="monitor-kpi"><small>${esc(label)}</small><strong>${esc(value)}</strong><span class="hint">${esc(sub)}</span></div>`;
+  }
+
+  async function pull() {
+    let m;
+    try {
+      m = await api(`/servers/${s.id}/metrics?window=${metricsWindow}`);
+    } catch (err) {
+      setHtml('#mon-status', `<span class="text-danger">${esc(err.message)}</span>`);
+      return;
+    }
+    if (!$('#mon-kpis')) return;
+    const pts = m.points || [];
+    const L = m.latest || {};
+    const lim = m.limits || {};
+    const running = m.status === 'running';
+    const tk = m.auth_tickets || {};
+    $('#mon-status').innerHTML = running
+      ? `<span class="live-dot"></span> Live telemetry · ${esc(m.interval || 3)}s interval · ${pts.length} samples`
+      : `Server ${esc(m.status)} — start the server to collect live CPU, RAM, network and tick telemetry.`;
+
+    const memLimit = lim.memory_bytes || 1;
+    const diskUsed = L.disk_bytes ?? lim.disk_used_bytes ?? 0;
+    setHtml('#mon-kpis', [
+      kpi('CPU load', running ? `${(L.cpu_pct ?? 0).toFixed(1)}%` : '—', running ? `${(L.cpu_cores ?? 0).toFixed(2)} / ${lim.cpus} cores` : `${lim.cpus} cores allocated`),
+      kpi('RAM usage', running ? fmtBytes(L.mem_bytes) : '—', `${running ? (L.mem_pct ?? 0).toFixed(1) + '% of ' : 'limit '}${fmtBytes(memLimit)}`),
+      kpi('Disk & I/O', fmtBytes(diskUsed), running ? `R ${fmtRate(L.disk_r_bps)} · W ${fmtRate(L.disk_w_bps)}` : `of ${fmtBytes(lim.disk_bytes)}`),
+      kpi('Network', running ? `↓ ${fmtRate(L.net_rx_bps)}` : '—', running ? `↑ ${fmtRate(L.net_tx_bps)}` : 'No traffic'),
+      kpi('Tick / frame', running ? fmtMs(L.tick_avg_ms) : '—', running ? `P95 ${fmtMs(L.tick_p95_ms)} · ${L.tps != null ? L.tps.toFixed(1) : '—'} TPS` : 'Budget 50 ms (20 TPS)'),
+      kpi('Ticket & ping', running ? fmtMs(L.ping_ms) : '—', `Ticket ${fmtMs(tk.redeem_ms ?? tk.last_ms)} · ${tk.count || 0} auths`),
+    ].join(''));
+
+    const win = m.window || metricsWindow;
+    const pctFmt = v => `${v.toFixed(0)}%`;
+    const byteFmt = v => fmtBytes(v).replace(' ', '');
+    const rateFmt = v => fmtRate(v).replace(' ', '');
+    const msFmt = v => (v >= 10 ? v.toFixed(0) : v.toFixed(1)) + 'ms';
+
+    const cpu = seriesStats(pts, 'cpu_pct');
+    setHtml('#ch-cpu', buildSvgChart({ points: pts, windowSec: win, yMax: 100, yFmt: pctFmt,
+      series: [{ key: 'cpu_pct', line: 'chart-line-primary', area: 'chart-area-primary' }] }));
+    setHtml('#ch-cpu-foot', `<span>Avg ${cpu.avg != null ? cpu.avg.toFixed(1) + '%' : '—'}</span><span>Peak ${cpu.peak != null ? cpu.peak.toFixed(1) + '%' : '—'}</span><span>Throttled periods ${esc(L.throttled ?? '—')}</span>`);
+
+    const mem = seriesStats(pts, 'mem_bytes');
+    setHtml('#ch-mem', buildSvgChart({ points: pts, windowSec: win, yMax: memLimit, yFmt: byteFmt,
+      series: [{ key: 'mem_bytes', line: 'chart-line-green', area: 'chart-area-green', dot: 'chart-dot-green' }] }));
+    setHtml('#ch-mem-foot', `<span>Working set ${running ? fmtBytes(L.mem_bytes) : '—'}</span><span>Peak ${mem.peak != null ? fmtBytes(mem.peak) : '—'}</span><span>Limit ${fmtBytes(memLimit)}</span>`);
+
+    const diskPct = lim.disk_bytes ? Math.min(100, diskUsed / lim.disk_bytes * 100) : 0;
+    setHtml('#ch-disk-extra', `
+      <div class="meter-wrap">
+        <svg class="meter-svg" viewBox="0 0 400 8" preserveAspectRatio="none"><rect class="meter-track" x="0" y="0" width="400" height="8" rx="4"/><rect class="meter-fill ${diskPct > 90 ? 'danger' : diskPct > 75 ? 'warn' : ''}" x="0" y="0" width="${(diskPct * 4).toFixed(1)}" height="8" rx="4"/></svg>
+        <span class="hint">${fmtBytes(diskUsed)} of ${fmtBytes(lim.disk_bytes)} (${diskPct.toFixed(1)}%) · ${esc(lim.storage_mode === 'fixed' ? 'fixed volume' : 'dynamic, host disk')}</span>
+      </div>`);
+    setHtml('#ch-disk', buildSvgChart({ points: pts, windowSec: win, yFmt: rateFmt,
+      series: [{ key: 'disk_r_bps', line: 'chart-line-blue', dot: 'chart-dot-blue' }, { key: 'disk_w_bps', line: 'chart-line-amber', dot: 'chart-dot-amber' }] }));
+    const dw = seriesStats(pts, 'disk_w_bps');
+    setHtml('#ch-disk-foot', `<span>Read ${running ? fmtRate(L.disk_r_bps) : '—'}</span><span>Write ${running ? fmtRate(L.disk_w_bps) : '—'}</span><span>Peak write ${dw.peak != null ? fmtRate(dw.peak) : '—'}</span>`);
+
+    setHtml('#ch-net', buildSvgChart({ points: pts, windowSec: win, yFmt: rateFmt,
+      series: [{ key: 'net_rx_bps', line: 'chart-line-green', dot: 'chart-dot-green' }, { key: 'net_tx_bps', line: 'chart-line-blue', dot: 'chart-dot-blue' }] }));
+    setHtml('#ch-net-foot', `<span>Total RX ${running ? fmtBytes(L.net_rx_total) : '—'}</span><span>Total TX ${running ? fmtBytes(L.net_tx_total) : '—'}</span><span>Players ${L.players_online ?? '—'}${L.players_max != null ? ' / ' + L.players_max : ''}</span>`);
+
+    const tickPeak = Math.max(seriesStats(pts, 'tick_p95_ms').peak || 0, seriesStats(pts, 'tick_avg_ms').peak || 0);
+    const tickMax = tickPeak > 20 ? Math.max(60, tickPeak * 1.2) : Math.max(5, tickPeak * 1.4);
+    setHtml('#ch-tick', buildSvgChart({ points: pts, windowSec: win, yMax: tickMax, yFmt: msFmt,
+      threshold: { value: 50, label: '50 ms budget (20 TPS)' },
+      series: [{ key: 'tick_avg_ms', line: 'chart-line-primary', area: 'chart-area-primary' }, { key: 'tick_p95_ms', line: 'chart-line-amber', dot: 'chart-dot-amber' }] }));
+    setHtml('#ch-tick-foot', `<span>TPS ${L.tps != null ? L.tps.toFixed(1) : '—'}</span><span>P50 ${fmtMs(L.tick_p50_ms)}</span><span>P99 ${fmtMs(L.tick_p99_ms)}</span><span>Budget 50 ms</span>`);
+
+    setHtml('#ch-lat', buildSvgChart({ points: pts, windowSec: win, yFmt: msFmt,
+      series: [{ key: 'ping_ms', line: 'chart-line-blue', dot: 'chart-dot-blue' }, { key: 'ticket_ms', line: 'chart-line-green', dot: 'chart-dot-green' }] }));
+    setHtml('#ch-lat-foot', `<span>Ticket verify ${fmtMs(tk.redeem_ms)}</span><span>Login + issue ${fmtMs(tk.login_ms)}</span><span>Avg ticket ${fmtMs(tk.avg_ms)}</span><span>RCON RTT ${fmtMs(L.rcon_ms)}</span>`);
+  }
+
+  await pull();
+  if (metricsTimer) clearInterval(metricsTimer);
+  metricsTimer = setInterval(pull, 3000);
+}
+
+async function renderTabMods(s, body) {
+  await fetchLibrary();
+  const engine = s.spec.engine;
+  const mc = s.spec.version;
+  const attached = new Set(s.spec.library_mods || []);
+  const compat = (libraryCache || []).filter(m => isModCompatible(m, engine, mc));
+  const packJars = s.join?.modpack_jars || [];
+  const inst = s.join?.installer;
+
+  body.innerHTML = `
+    <div class="stack">
+      <div class="card stack">
+        <div class="row-between">
+          <div>
+            <h3>Player Pack (.zip) &amp; Engine Installer</h3>
+            <p class="hint">Bundles <code>installer/${esc(inst ? inst.filename : '<loader>-installer.jar')}</code>, all required client mods in <code>mods/</code>, and <code>HOW-TO-INSTALL.txt</code> so players have everything needed to join <strong>${esc(s.spec.name)}</strong>.</p>
+          </div>
+          <div class="row-gap">
+            ${inst && inst.url ? `<a class="btn sm" href="${esc(inst.url)}">⚙ ${esc(inst.label)}</a>` : ''}
+            ${s.join?.has_modpack
+              ? `<a class="btn primary" href="${esc(s.join.modpack_url)}">⇩ Download Player Pack (.zip)</a>`
+              : '<span class="badge-pill">No client JARs installed</span>'}
+          </div>
+        </div>
+        ${(packJars.length || inst)
+          ? `<div class="row-gap">
+               ${inst ? `<span class="badge-pill allow"><code>installer/${esc(inst.filename)}</code></span>` : ''}
+               ${packJars.map(j => `<span class="badge-pill"><code>mods/${esc(j)}</code></span>`).join('')}
+             </div>`
+          : '<p class="hint">Attach client mods below or upload JARs in the Files tab to generate a downloadable player pack.</p>'}
+      </div>
+
+      ${engine === 'VANILLA'
+        ? '<p class="hint">Vanilla servers cannot load mods or plugins.</p>'
+        : `
+          <form id="srv-mods-form" class="card stack">
+            <div class="row-between">
+              <div>
+                <h3>Compatible library mods for ${esc(engine)} ${esc(mc)}</h3>
+                <p class="hint">Toggle library mods attached to this server. Restart the game server after changing server-side mods so the loader picks them up.</p>
+              </div>
+              <button type="button" class="btn sm" id="go-mod-lib">Open Mod library</button>
+            </div>
+            ${compat.length ? `
+              <div class="cascade-group">
+                ${compat.map(m => `
+                  <label class="cascade-item">
+                    <span class="cascade-item-left">
+                      <input type="checkbox" class="srv-mod-chk" value="${esc(m.id)}" ${attached.has(m.id) ? 'checked' : ''}>
+                      <span><strong>${esc(m.name)}</strong> <small class="hint">(${esc(m.filename)})</small></span>
+                    </span>
+                    <span class="row-gap">
+                      <span class="badge-pill">${esc(sideLabel(m.side))}</span>
+                      <span class="badge-pill">${esc((m.mc_versions || ['*']).join(', '))}</span>
+                      <span class="badge-pill">${fmtBytes(m.bytes)}</span>
+                    </span>
+                  </label>
+                `).join('')}
+              </div>
+            ` : `<p class="hint">No mods in your library match <strong>${esc(engine)} ${esc(mc)}</strong> yet. Upload JARs on the Mod library tab.</p>`}
+            <div><button class="btn primary" type="submit">Save server mods</button></div>
+          </form>
+        `}
+    </div>
+  `;
+
+  const goBtn = $('#go-mod-lib');
+  if (goBtn) {
+    goBtn.onclick = () => {
+      setRoute('downloads');
+      refreshCurrentView();
+    };
+  }
+
+  const form = $('#srv-mods-form');
+  if (form) {
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const ids = [...form.querySelectorAll('.srv-mod-chk:checked')].map(c => c.value);
+      try {
+        await api(`/servers/${s.id}/mods`, { method: 'PUT', body: { library_mods: ids } });
+        notice('Server mods synced. Restart the server if running to load newly added JARs.');
+        await refreshCurrentView();
+        await renderDetail();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  }
+}
+
+async function renderTabConsole(s, body) {
+  body.innerHTML = `
+    <div class="stack">
+      <pre class="log-box" id="console-logs">Loading console…</pre>
+      <form id="console-form" class="row-gap">
+        <input id="console-cmd" placeholder="Enter server command (e.g. list, whitelist list, say hello)" maxlength="512" required>
+        <button class="btn primary" type="submit">Send</button>
+      </form>
+      <pre class="log-box hidden" id="console-reply"></pre>
+    </div>
+  `;
+
+  async function pullLogs() {
+    try {
+      const out = await api(`/servers/${s.id}/logs?tail=300`);
+      const el = $('#console-logs');
+      if (el) {
+        const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        el.textContent = out.logs || 'No logs yet.';
+        if (atBottom) el.scrollTop = el.scrollHeight;
+      }
+    } catch {
+      const el = $('#console-logs');
+      if (el) el.textContent = 'Container logs unavailable.';
+    }
+  }
+
+  $('#console-form').onsubmit = async e => {
+    e.preventDefault();
+    const cmdInput = $('#console-cmd');
+    const cmd = cmdInput.value.trim();
+    if (!cmd) return;
+    try {
+      const res = await api(`/servers/${s.id}/console`, { method: 'POST', body: { command: cmd } });
+      cmdInput.value = '';
+      const rep = $('#console-reply');
+      rep.classList.remove('hidden');
+      rep.textContent = `> ${cmd}\n${res.output || '(no output)'}`;
+      await pullLogs();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  await pullLogs();
+  consoleTimer = setInterval(pullLogs, 5000);
+}
+
+async function renderTabFiles(s, body) {
+  body.innerHTML = `
+    <div class="stack">
+      <p class="hint">Uploads work while running. Note: Cloudflare free tier limits single HTTP requests to 100 MB; use SFTP (port ${esc(s.spec.sftp_port)}) for larger modpacks.</p>
+      <div class="row-between">
+        <div class="row-gap">
+          <button type="button" class="btn sm" id="f-parent">↑ Parent</button>
+          <input id="f-path" aria-label="Directory path" value="${esc(currentPath)}">
+          <button type="button" class="btn sm" id="f-go">Open</button>
+        </div>
+        <button type="button" class="btn sm" id="f-mkdir">＋ New folder</button>
+      </div>
+      <form id="f-mkdir-form" class="inline-bar hidden">
+        <input id="f-mkdir-input" placeholder="New folder name (e.g. configs)" required>
+        <button class="btn primary sm" type="submit">Create folder</button>
+        <button type="button" class="btn sm" id="f-mkdir-cancel">Cancel</button>
+      </form>
+      <div id="f-drop" class="drop-zone">
+        <strong>Drop files here or click to upload into <code id="f-cur-label">${esc(currentPath)}</code></strong>
+        <input type="file" id="f-input" class="hidden" multiple>
+      </div>
+      <div id="f-list"></div>
+    </div>
+  `;
+
+  async function uploadFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    const fd = new FormData();
+    for (const file of fileList) fd.append('files', file, file.name);
+    try {
+      const res = await api(`/servers/${s.id}/files/upload?dir=${encodeURIComponent(currentPath)}`, { method: 'POST', body: fd });
+      notice(`Uploaded ${res.uploaded.length} file(s).`);
+      await loadDir();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  }
+
+  async function loadDir() {
+    currentPath = ($('#f-path').value || '.').trim() || '.';
+    $('#f-cur-label').textContent = currentPath;
+    const entries = await api(`/servers/${s.id}/files?path=${encodeURIComponent(currentPath)}`);
+    const listEl = $('#f-list');
+    listEl.replaceChildren();
+    if (!entries.length) {
+      listEl.innerHTML = '<p class="hint">Directory is empty.</p>';
+      return;
+    }
+    for (const f of entries) {
+      const rel = currentPath === '.' ? f.name : `${currentPath}/${f.name}`;
+      const row = document.createElement('div');
+      row.className = 'file-row';
+
+      const nameWrap = document.createElement('div');
+      nameWrap.className = 'file-name';
+      if (f.directory) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = '📁 ' + f.name;
+        b.onclick = () => { $('#f-path').value = rel; loadDir().catch(e => notice(e.message, true)); };
+        nameWrap.append(b);
+      } else {
+        const sp = document.createElement('span');
+        sp.textContent = '📄 ' + f.name;
+        nameWrap.append(sp);
+      }
+      const sz = document.createElement('small');
+      sz.className = 'hint';
+      sz.textContent = f.directory ? 'Folder' : fmtBytes(f.bytes);
+      nameWrap.append(sz);
+      row.append(nameWrap);
+
+      const acts = document.createElement('div');
+      acts.className = 'row-gap';
+
+      if (!f.directory) {
+        const dl = document.createElement('a');
+        dl.className = 'btn sm';
+        dl.textContent = 'Download';
+        dl.href = `/api/servers/${s.id}/file?path=${encodeURIComponent(rel)}`;
+        acts.append(dl);
+
+        const ed = document.createElement('button');
+        ed.type = 'button';
+        ed.className = 'btn sm';
+        ed.textContent = 'Edit';
+        ed.onclick = async () => {
+          try {
+            const doc = await api(`/servers/${s.id}/files/text?path=${encodeURIComponent(rel)}`);
+            $('#text-dialog-title').textContent = f.name;
+            $('#text-path-label').textContent = rel;
+            $('#text-editor').value = doc.content;
+            $('#text-form').dataset.sid = s.id;
+            $('#text-form').dataset.path = rel;
+            $('#text-dialog').showModal();
+          } catch (err) {
+            notice(err.message, true);
+          }
+        };
+        acts.append(ed);
+
+        if (f.name.toLowerCase().endsWith('.zip')) {
+          const ex = document.createElement('button');
+          ex.type = 'button';
+          ex.className = 'btn sm';
+          ex.textContent = 'Extract';
+          ex.onclick = async () => {
+            try {
+              const res = await api(`/servers/${s.id}/files/extract?path=${encodeURIComponent(rel)}`, { method: 'POST' });
+              notice(`Extracted ${res.extracted} file(s).`);
+              await loadDir();
+            } catch (err) {
+              notice(err.message, true);
+            }
+          };
+          acts.append(ex);
+        }
+      }
+
+      const ren = document.createElement('button');
+      ren.type = 'button';
+      ren.className = 'btn sm';
+      ren.textContent = 'Rename';
+      ren.onclick = () => {
+        if (row.querySelector('.file-rename-form')) return;
+        acts.classList.add('hidden');
+        const rForm = document.createElement('form');
+        rForm.className = 'row-gap file-rename-form';
+        const rIn = document.createElement('input');
+        rIn.value = rel;
+        rIn.required = true;
+        rIn.setAttribute('aria-label', 'New file path');
+        const rSave = document.createElement('button');
+        rSave.type = 'submit';
+        rSave.className = 'btn primary sm';
+        rSave.textContent = 'Save';
+        const rCancel = document.createElement('button');
+        rCancel.type = 'button';
+        rCancel.className = 'btn sm';
+        rCancel.textContent = 'Cancel';
+        rCancel.onclick = () => {
+          rForm.remove();
+          acts.classList.remove('hidden');
+        };
+        rForm.onsubmit = async e => {
+          e.preventDefault();
+          const next = rIn.value.trim();
+          if (!next || next === rel) {
+            rForm.remove();
+            acts.classList.remove('hidden');
+            return;
+          }
+          try {
+            await api(`/servers/${s.id}/files/rename`, { method: 'POST', body: { source: rel, target: next } });
+            await loadDir();
+          } catch (err) {
+            notice(err.message, true);
+          }
+        };
+        rForm.append(rIn, rSave, rCancel);
+        row.append(rForm);
+        rIn.focus();
+        rIn.select();
+      };
+      acts.append(ren);
+
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'btn sm danger';
+      del.textContent = 'Delete';
+      del.onclick = async () => {
+        if (!confirm(`Delete ${rel}?`)) return;
+        try {
+          await api(`/servers/${s.id}/files?path=${encodeURIComponent(rel)}`, { method: 'DELETE' });
+          await loadDir();
+        } catch (err) {
+          notice(err.message, true);
+        }
+      };
+      acts.append(del);
+
+      row.append(acts);
+      listEl.append(row);
+    }
+  }
+
+  $('#f-go').onclick = () => loadDir().catch(e => notice(e.message, true));
+  $('#f-parent').onclick = () => {
+    $('#f-path').value = currentPath.split('/').slice(0, -1).join('/') || '.';
+    loadDir().catch(e => notice(e.message, true));
+  };
+  $('#f-mkdir').onclick = () => {
+    const form = $('#f-mkdir-form');
+    form.classList.remove('hidden');
+    $('#f-mkdir-input').value = '';
+    $('#f-mkdir-input').focus();
+  };
+  $('#f-mkdir-cancel').onclick = () => {
+    $('#f-mkdir-form').classList.add('hidden');
+  };
+  $('#f-mkdir-form').onsubmit = async e => {
+    e.preventDefault();
+    const name = $('#f-mkdir-input').value.trim();
+    if (!name) return;
+    const rel = currentPath === '.' ? name : `${currentPath}/${name}`;
+    try {
+      await api(`/servers/${s.id}/files/mkdir?path=${encodeURIComponent(rel)}`, { method: 'POST' });
+      $('#f-mkdir-form').classList.add('hidden');
+      await loadDir();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  const drop = $('#f-drop');
+  const fin = $('#f-input');
+  drop.onclick = () => fin.click();
+  fin.onchange = () => uploadFiles(fin.files);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('drag-over'); };
+  drop.ondragleave = () => drop.classList.remove('drag-over');
+  drop.ondrop = e => {
+    e.preventDefault();
+    drop.classList.remove('drag-over');
+    uploadFiles(e.dataTransfer.files);
+  };
+
+  await loadDir();
+}
+
+async function renderTabPlayers(s, body) {
+  const players = await api(`/servers/${s.id}/players`);
+  body.innerHTML = `
+    <div class="stack">
+      <p class="hint">Add or remove whitelisted players anytime. When the server is running, MinePanel reloads the whitelist automatically.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Username</th><th>UUID</th><th>Email</th><th>Actions</th></tr></thead>
+          <tbody id="players-tbody">
+            ${players.length ? players.map(p => `
+              <tr>
+                <td><strong>${esc(p.name)}</strong></td>
+                <td><code>${esc(p.uuid)}</code></td>
+                <td>${esc(p.email)}</td>
+                <td class="row-gap">
+                  <button type="button" class="btn sm p-edit" data-uuid="${esc(p.uuid)}">Edit</button>
+                  <button type="button" class="btn sm danger p-del" data-uuid="${esc(p.uuid)}" data-name="${esc(p.name)}">Remove</button>
+                </td>
+              </tr>
+              <tr class="inline-edit-row hidden" data-edit-for="${esc(p.uuid)}">
+                <td colspan="4">
+                  <form class="inline-edit-box stack p-edit-form" data-orig-uuid="${esc(p.uuid)}" data-orig-name="${esc(p.name)}">
+                    <div class="grid-2">
+                      <label>Minecraft username
+                        <input class="pe-name" value="${esc(p.name)}" required pattern="[A-Za-z0-9_]{3,16}" autocomplete="off">
+                      </label>
+                      <label>
+                        <span class="row-between">
+                          <span>UUID (auto-updates if username changes)</span>
+                          <button type="button" class="link-btn pe-resolve">↻ Resolve from Mojang</button>
+                        </span>
+                        <input class="pe-uuid" value="${esc(p.uuid)}" placeholder="Leave blank to auto-resolve via Mojang" autocomplete="off">
+                      </label>
+                      <label>Email
+                        <input class="pe-email" type="email" value="${esc(p.email)}" required autocomplete="off">
+                      </label>
+                      <label>New server password (optional)
+                        <input class="pe-pw" type="password" minlength="12" placeholder="Leave blank to keep current password" autocomplete="new-password">
+                      </label>
+                    </div>
+                    <div class="row-gap">
+                      <button class="btn primary sm" type="submit">Save changes</button>
+                      <button type="button" class="btn sm pe-cancel">Cancel</button>
+                    </div>
+                  </form>
+                </td>
+              </tr>
+            `).join('') : '<tr><td colspan="4" class="hint">No whitelisted players yet.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+      <form id="add-player-form" class="card stack">
+        <h3>Add player</h3>
+        <div class="grid-2">
+          <label>Minecraft username<input id="ap-name" required pattern="[A-Za-z0-9_]{3,16}"></label>
+          <label>UUID (auto-resolved on blur)<input id="ap-uuid" placeholder="Optional: blank resolves via Mojang"></label>
+          <label>Email<input id="ap-email" type="email" required></label>
+          <label>Server password (12+ chars)<input id="ap-pw" type="password" minlength="12" required autocomplete="new-password"></label>
+        </div>
+        <div><button class="btn primary" type="submit">Add player</button></div>
+      </form>
+    </div>
+  `;
+
+  attachMojangBlur($('#ap-name'), $('#ap-uuid'));
+
+  $('#add-player-form').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api(`/servers/${s.id}/players`, {
+        method: 'POST',
+        body: {
+          name: $('#ap-name').value.trim(),
+          uuid: $('#ap-uuid').value.trim(),
+          email: $('#ap-email').value.trim(),
+          password: $('#ap-pw').value,
+        },
+      });
+      notice('Player added to whitelist.');
+      await refreshCurrentView();
+      await renderDetail();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $$('.p-edit').forEach(btn => {
+    btn.onclick = () => {
+      const targetUuid = btn.dataset.uuid;
+      $$('#players-tbody .inline-edit-row').forEach(r => {
+        if (r.dataset.editFor === targetUuid) {
+          const willShow = r.classList.contains('hidden');
+          r.classList.toggle('hidden');
+          if (willShow) r.querySelector('.pe-name')?.focus();
+        } else {
+          r.classList.add('hidden');
+        }
+      });
+    };
+  });
+
+  $$('#players-tbody .p-edit-form').forEach(form => {
+    const origUuid = form.dataset.origUuid;
+    const origName = form.dataset.origName;
+    const nameIn = form.querySelector('.pe-name');
+    const uuidIn = form.querySelector('.pe-uuid');
+    const emailIn = form.querySelector('.pe-email');
+    const pwIn = form.querySelector('.pe-pw');
+    const resolveBtn = form.querySelector('.pe-resolve');
+    const cancelBtn = form.querySelector('.pe-cancel');
+
+    const resolveNameUuid = async (force = false) => {
+      const n = nameIn.value.trim();
+      if (!/^[A-Za-z0-9_]{3,16}$/.test(n)) return;
+      const curUuid = uuidIn.value.trim();
+      if (!force && n === origName) return;
+      if (!force && curUuid && curUuid !== origUuid) return;
+      try {
+        const res = await api(`/mojang/${encodeURIComponent(n)}`);
+        if (res.uuid) uuidIn.value = res.uuid;
+      } catch (err) {
+        if (force) notice(err.message, true);
+      }
+    };
+
+    nameIn.addEventListener('blur', () => resolveNameUuid(false));
+    resolveBtn.onclick = () => resolveNameUuid(true);
+    cancelBtn.onclick = () => {
+      form.closest('.inline-edit-row').classList.add('hidden');
+    };
+
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const payload = {
+        name: nameIn.value.trim(),
+        uuid: uuidIn.value.trim(),
+        email: emailIn.value.trim(),
+      };
+      if (payload.name !== origName && payload.uuid === origUuid) {
+        // User changed the username without manually changing UUID; let backend auto-resolve new Mojang UUID
+        payload.uuid = '';
+      }
+      if (pwIn.value) payload.password = pwIn.value;
+      try {
+        await api(`/servers/${s.id}/players/${encodeURIComponent(origUuid)}`, { method: 'PUT', body: payload });
+        notice('Player updated and whitelist synced.');
+        await refreshCurrentView();
+        await renderDetail();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  });
+
+  $$('.p-del').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm(`Remove ${btn.dataset.name} from whitelist?`)) return;
+      try {
+        await api(`/servers/${s.id}/players/${encodeURIComponent(btn.dataset.uuid)}`, { method: 'DELETE' });
+        notice(`Removed ${btn.dataset.name}.`);
+        await refreshCurrentView();
+        await renderDetail();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  });
+}
+
+function renderTabAccess(s, body) {
+  body.innerHTML = `
+    <form id="srv-rules-form" class="stack">
+      <p class="hint">Accepts IPs, CIDRs (<code>10.0.0.0/24</code>), and IP ranges (<code>10.0.0.10-10.0.0.50</code>). Global rules from Settings &amp; Access also apply (deny always wins).</p>
+      <div class="grid-2">
+        <label>Allowed IPs / CIDRs / ranges<textarea id="sr-allow"></textarea></label>
+        <label>Blocked IPs / CIDRs / ranges<textarea id="sr-deny"></textarea></label>
+      </div>
+      <div><button class="btn primary" type="submit">Save access rules</button></div>
+    </form>
+  `;
+  $('#sr-allow').value = (s.spec.rules?.allow || []).join('\n');
+  $('#sr-deny').value = (s.spec.rules?.deny || []).join('\n');
+  $('#srv-rules-form').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api(`/servers/${s.id}/rules`, {
+        method: 'PUT',
+        body: { allow: cidrs($('#sr-allow').value), deny: cidrs($('#sr-deny').value) },
+      });
+      notice('Server access rules updated.');
+      await refreshCurrentView();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+}
+
+async function renderTabBackups(s, body) {
+  const list = await api(`/servers/${s.id}/backups`);
+  const bcfg = s.spec.backup || { interval_hours: 0, keep: 10 };
+  body.innerHTML = `
+    <div class="stack">
+      <p class="hint">Schedule: <strong>${bcfg.interval_hours > 0 ? `Every ${esc(bcfg.interval_hours)}h` : 'Manual only'}</strong> · Retention: keep newest <strong>${esc(bcfg.keep)}</strong>. Online backups freeze world saving via RCON without stopping players.</p>
+      <div id="bk-list">
+        ${list.length ? list.map(b => `
+          <div class="file-row">
+            <span><code>${esc(b.name)}</code></span>
+            <div class="row-gap">
+              <small class="hint">${fmtBytes(b.bytes)}</small>
+              <a class="btn sm" href="/api/servers/${s.id}/backups/${encodeURIComponent(b.name)}">Download</a>
+              <button type="button" class="btn sm bk-rest" data-name="${esc(b.name)}">Restore</button>
+              <button type="button" class="btn sm danger bk-del" data-name="${esc(b.name)}">Delete</button>
+            </div>
+          </div>
+        `).join('') : '<p class="hint">No backups yet. Click Backup above to create one.</p>'}
+      </div>
+    </div>
+  `;
+
+  $$('.bk-rest').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm(`Restore ${btn.dataset.name}? Stop the server first.`)) return;
+      try {
+        await api(`/servers/${s.id}/backups/${encodeURIComponent(btn.dataset.name)}/restore`, { method: 'POST' });
+        notice('Restore queued. Server will stay stopped until started.');
+        await refreshCurrentView();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  });
+
+  $$('.bk-del').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm(`Delete backup ${btn.dataset.name}?`)) return;
+      try {
+        await api(`/servers/${s.id}/backups/${encodeURIComponent(btn.dataset.name)}`, { method: 'DELETE' });
+        notice('Backup deleted.');
+        await renderDetail();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  });
+}
+
+async function renderTabServerSettings(s, body) {
+  await ensureVersionsFeed().catch(() => null);
+  const bcfg = s.spec.backup || { interval_hours: 0, keep: 10 };
+  const bMeta = getEngineBuildMeta(s.spec.engine, s.spec.version);
+  body.innerHTML = `
+    <form id="srv-patch-form" class="stack">
+      <p class="hint">Changing only Name or Backup schedule applies immediately. Changing RAM, CPU, Java, versions, ports, or SFTP requires the game server to be stopped first.</p>
+      <div class="grid-2">
+        <label class="full">Server name<input id="sp-name" value="${esc(s.spec.name)}" required maxlength="64"></label>
+        <label>RAM limit (MiB)<input id="sp-mem" type="number" value="${esc(s.spec.memory_mb)}" min="1024" max="262144" required></label>
+        <label>CPU cores<input id="sp-cpu" type="number" value="${esc(s.spec.cpus)}" min="0.5" max="128" step="0.5" required></label>
+        <label>Java runtime
+          <select id="sp-java">
+            ${[25, 21, 17, 11, 8].map(j => `<option value="${j}" ${s.spec.java === j ? 'selected' : ''}>Java ${j}</option>`).join('')}
+          </select>
+        </label>
+        <label>Minecraft version
+          <select id="sp-ver-select"></select>
+          <input id="sp-ver" value="${esc(s.spec.version)}" class="hidden" required>
+        </label>
+        <label>
+          <span id="sp-ever-label">${esc(bMeta.label)}</span>
+          <input id="sp-ever" value="${esc(s.spec.engine_version || '')}" placeholder="${esc(bMeta.placeholder)}" ${bMeta.disabled ? 'disabled' : ''}>
+          <small class="hint-inline" id="sp-ever-hint">${esc(bMeta.hint)}</small>
+        </label>
+        <label>SFTP port<input id="sp-sftp-port" type="number" value="${esc(s.spec.sftp_port)}" min="1024" max="65535" required></label>
+        <label>Backup interval (hours, 0=off)<input id="sp-bint" type="number" value="${esc(bcfg.interval_hours)}" min="0" max="720" required></label>
+        <label>Keep newest backups<input id="sp-bkeep" type="number" value="${esc(bcfg.keep)}" min="1" max="100" required></label>
+        <label class="full">SFTP OpenSSH public key<textarea id="sp-sftp-key">${esc(s.spec.sftp_key || '')}</textarea></label>
+        <label>New SFTP password (leave blank to keep)<input id="sp-sftp-pw" type="password" minlength="8" autocomplete="new-password"></label>
+        <label class="check"><input id="sp-clear-pw" type="checkbox"> Clear stored SFTP password</label>
+      </div>
+      <div>
+        <h3>Published ports</h3>
+        <div id="sp-ports"></div>
+        <button type="button" class="btn sm" id="sp-add-port">＋ Add port</button>
+      </div>
+      <div><button class="btn primary" type="submit">Save server settings</button></div>
+    </form>
+
+    <div class="danger-zone stack">
+      <h3>Danger zone — Delete server</h3>
+      <p class="hint">Removes all containers, isolated network, and server data directory. Auto-provisioned fixed slots are also removed.</p>
+      <label class="check"><input type="checkbox" id="del-keep-bk" checked> Keep backup archives</label>
+      <label>Type <code>${esc(s.spec.name)}</code> to confirm deletion<input id="del-confirm"></label>
+      <div><button type="button" class="btn danger" id="del-btn">Delete server permanently</button></div>
+    </div>
+  `;
+
+  const spSel = $('#sp-ver-select');
+  const spIn = $('#sp-ver');
+  populateVersionSelect(spSel, spIn, s.spec.engine, s.spec.version);
+  if (spSel.value !== s.spec.version) {
+    spSel.value = '__custom__';
+    spIn.value = s.spec.version;
+    spIn.classList.remove('hidden');
+  }
+  spSel.onchange = () => {
+    if (spSel.value === '__custom__') {
+      spIn.classList.remove('hidden');
+      spIn.focus();
+    } else {
+      spIn.classList.add('hidden');
+      spIn.value = spSel.value;
+      autoSyncJavaForMc(spIn.value, $('#sp-java'));
+      const m = getEngineBuildMeta(s.spec.engine, spIn.value);
+      $('#sp-ever').placeholder = m.placeholder;
+      $('#sp-ever-hint').textContent = m.hint;
+    }
+  };
+
+  const pWrap = $('#sp-ports');
+  for (const p of s.spec.ports) addPortRow(pWrap, p);
+  $('#sp-add-port').onclick = () => addPortRow(pWrap);
+
+  $('#srv-patch-form').onsubmit = async e => {
+    e.preventDefault();
+    const payload = {
+      name: $('#sp-name').value.trim(),
+      memory_mb: Number($('#sp-mem').value),
+      cpus: Number($('#sp-cpu').value),
+      java: Number($('#sp-java').value),
+      version: $('#sp-ver').value.trim(),
+      engine_version: $('#sp-ever').value.trim(),
+      sftp_port: Number($('#sp-sftp-port').value),
+      sftp_key: $('#sp-sftp-key').value.trim(),
+      ports: portsFrom(pWrap),
+      backup: { interval_hours: Number($('#sp-bint').value), keep: Number($('#sp-bkeep').value) },
+    };
+    const pw = $('#sp-sftp-pw').value;
+    if ($('#sp-clear-pw').checked) payload.clear_sftp_password = true;
+    else if (pw) payload.sftp_password = pw;
+
+    try {
+      await api(`/servers/${s.id}`, { method: 'PATCH', body: payload });
+      notice('Server settings saved.');
+      await refreshCurrentView();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $('#del-btn').onclick = async () => {
+    if ($('#del-confirm').value !== s.spec.name) {
+      notice('Server name confirmation did not match.', true);
+      return;
+    }
+    const keep = $('#del-keep-bk').checked;
+    try {
+      await api(`/servers/${s.id}?keep_backups=${keep ? 'true' : 'false'}`, { method: 'DELETE' });
+      notice(`Deleting ${s.spec.name}…`);
+      selected = null;
+      await refreshCurrentView();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+}
+
+const LIB_ENGINES = ['FABRIC', 'FORGE', 'NEOFORGE', 'QUILT', 'PAPER', 'SPONGEVANILLA'];
+
+async function renderDownloadsPage() {
+  const [cat] = await Promise.all([ensureCatalog(), fetchLibrary()]);
+  const entries = cat.entries || [];
+  const unsupported = cat.unsupported || [];
+  const groups = {};
+  for (const e of entries) (groups[e.loader] ||= []).push(e);
+
+  const visibleLib = libraryFilterEngine
+    ? libraryCache.filter(m => (m.engines || []).includes(libraryFilterEngine))
+    : libraryCache;
+
+  $('#page-downloads').innerHTML = `
+    <div class="stack">
+      <section class="card stack">
+        <div class="row-between">
+          <div>
+            <h2>Upload Mod / Plugin to Library</h2>
+            <p class="hint">Upload a <code>.jar</code> once to make it selectable in the cascading checkbox menu whenever you create or configure a compatible server.</p>
+          </div>
+          <a class="btn sm" href="/join.html" target="_blank" rel="noopener">Open public /join.html</a>
+        </div>
+        <form id="lib-upload-form" class="stack">
+          <div id="lib-drop" class="drop-zone">
+            <strong id="lib-drop-label">Drop a .jar mod or plugin here, or click to select (auto-detects loader &amp; Minecraft version)</strong>
+            <input type="file" id="lib-file" accept=".jar" class="hidden">
+          </div>
+          <div class="grid-2">
+            <label>Display name<input id="lib-name" placeholder="e.g. Simple Voice Chat" maxlength="80" required></label>
+            <label>Install side
+              <select id="lib-side">
+                <option value="both">Client + Server (included in server &amp; player modpack .zip)</option>
+                <option value="server">Server only (installed on server, excluded from player .zip)</option>
+                <option value="client">Client only (included in player modpack .zip only)</option>
+              </select>
+            </label>
+            <label class="full">Compatible engines
+              <div class="engine-checks" id="lib-engines">
+                ${LIB_ENGINES.map(eng => `
+                  <label class="engine-check">
+                    <input type="checkbox" value="${eng}" ${eng === 'FABRIC' ? 'checked' : ''}>
+                    <span>${eng}</span>
+                  </label>
+                `).join('')}
+              </div>
+            </label>
+            <label class="full">Compatible Minecraft versions <span class="hint-inline">(comma-separated: <code>*</code> for any, <code>1.21.*</code>, or exact versions like <code>1.21.1, 1.21.4</code>)</span>
+              <input id="lib-mc" value="*" placeholder="*, 1.21.*, 1.21.1" required>
+            </label>
+          </div>
+          <div><button class="btn primary" type="submit" id="lib-submit">Upload to Mod Library</button></div>
+        </form>
+      </section>
+
+      <section class="card stack">
+        <div class="row-between">
+          <div>
+            <h2>Custom Mod Library (${libraryCache.length})</h2>
+            <p class="hint">Reusable JARs available in Create Server and Server Detail → Mods.</p>
+          </div>
+          <div class="row-gap">
+            <select id="lib-filter-engine" aria-label="Filter by engine">
+              <option value="">All engines</option>
+              ${LIB_ENGINES.map(eng => `<option value="${eng}" ${libraryFilterEngine === eng ? 'selected' : ''}>${eng}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${visibleLib.length ? `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Mod / Plugin</th><th>Compatible engines</th><th>MC versions</th><th>Side</th><th>Size</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${visibleLib.map(m => `<tr>
+                <td><strong>${esc(m.name)}</strong><br><small class="hint"><code>${esc(m.filename)}</code></small></td>
+                <td>${(m.engines || []).map(e => `<span class="badge-pill">${esc(e)}</span>`).join(' ')}</td>
+                <td><code>${esc((m.mc_versions || ['*']).join(', '))}</code></td>
+                <td><span class="badge-pill">${esc(sideLabel(m.side))}</span></td>
+                <td class="hint">${fmtBytes(m.bytes)}</td>
+                <td class="row-gap">
+                  <a class="btn sm" href="/api/library/mods/${encodeURIComponent(m.id)}/jar">JAR</a>
+                  <button type="button" class="btn sm lib-edit" data-id="${esc(m.id)}">Edit</button>
+                  <button type="button" class="btn sm danger lib-del" data-id="${esc(m.id)}" data-name="${esc(m.name)}">Delete</button>
+                </td>
+              </tr>
+              <tr class="inline-edit-row hidden" data-lib-edit="${esc(m.id)}">
+                <td colspan="6">
+                  <form class="inline-edit-box stack lib-edit-form" data-id="${esc(m.id)}">
+                    <div class="grid-2">
+                      <label>Display name
+                        <input class="le-name" value="${esc(m.name)}" maxlength="80" required>
+                      </label>
+                      <label>Install side
+                        <select class="le-side">
+                          <option value="both" ${m.side === 'both' ? 'selected' : ''}>Client + Server</option>
+                          <option value="server" ${m.side === 'server' ? 'selected' : ''}>Server only</option>
+                          <option value="client" ${m.side === 'client' ? 'selected' : ''}>Client only</option>
+                        </select>
+                      </label>
+                      <label class="full">Compatible engines
+                        <div class="engine-checks">
+                          ${LIB_ENGINES.map(eng => `
+                            <label class="engine-check">
+                              <input type="checkbox" class="le-eng" value="${eng}" ${(m.engines || []).includes(eng) ? 'checked' : ''}>
+                              <span>${eng}</span>
+                            </label>
+                          `).join('')}
+                        </div>
+                      </label>
+                      <label class="full">Compatible Minecraft versions
+                        <input class="le-mc" value="${esc((m.mc_versions || ['*']).join(', '))}" placeholder="*, 1.21.*, 1.21.1" required>
+                      </label>
+                    </div>
+                    <div class="row-gap">
+                      <button class="btn primary sm" type="submit">Save changes</button>
+                      <button type="button" class="btn sm le-cancel">Cancel</button>
+                    </div>
+                  </form>
+                </td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        ` : '<p class="hint">No custom mods uploaded to the library yet.</p>'}
+      </section>
+
+      <section class="card stack">
+        <div class="row-between">
+          <div>
+            <h2>Native MinePanel Login Mod Catalog</h2>
+            <p class="hint">Built-in authentication mods &amp; server plugins automatically installed when <strong>MinePanel email &amp; password login</strong> is enabled on a server, and bundled into that server's Player Modpack (.zip).</p>
+          </div>
+          <a class="btn primary sm" href="/join.html" target="_blank" rel="noopener">Player Download Page (/join.html)</a>
+        </div>
+        ${Object.keys(groups).length ? Object.entries(groups).map(([loader, items]) => `
+          <div>
+            <h3>${esc(loader.toUpperCase())}</h3>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Minecraft versions</th><th>Client mod</th><th>Min Java</th><th>Jars</th></tr></thead>
+              <tbody>
+                ${items.map(item => `<tr>
+                  <td>${esc(item.mc ? item.mc.join(', ') : ('>= ' + item.mc_min))}${item.api ? ` (API ${esc(item.api)})` : ''}</td>
+                  <td>${item.client ? 'Yes (client + server)' : 'Server plugin (use Fabric client)'}</td>
+                  <td>Java ${esc(item.min_java || 17)}</td>
+                  <td>${(item.jars || []).map(j => `<a class="btn sm" href="/downloads/${encodeURIComponent(j)}">${esc(j)}</a>`).join(' ')}</td>
+                </tr>`).join('')}
+              </tbody>
+            </table></div>
+          </div>
+        `).join('') : '<p class="hint">No adapters built yet.</p>'}
+      </section>
+
+      ${unsupported.length ? `
+        <section class="card">
+          <h2>Unsupported combinations</h2>
+          <div class="table-wrap"><table>
+            <thead><tr><th>Loader</th><th>Minecraft</th><th>Reason</th></tr></thead>
+            <tbody>
+              ${unsupported.map(u => `<tr><td>${esc(u.loader)}</td><td>${esc(u.mc)}</td><td class="hint">${esc(u.reason)}</td></tr>`).join('')}
+            </tbody>
+          </table></div>
+        </section>
+      ` : ''}
+    </div>
+  `;
+
+  let stagedFile = null;
+  const drop = $('#lib-drop');
+  const fileIn = $('#lib-file');
+  const dropLabel = $('#lib-drop-label');
+
+  async function handleJarFile(file) {
+    if (!file) return;
+    stagedFile = file;
+    dropLabel.textContent = `Inspecting ${file.name} (${fmtBytes(file.size)})…`;
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    try {
+      const meta = await api('/library/mods/inspect', { method: 'POST', body: fd });
+      dropLabel.textContent = `Selected: ${meta.filename} (${fmtBytes(file.size)})`;
+      $('#lib-name').value = meta.name || file.name.replace(/\.jar$/i, '');
+      $('#lib-side').value = meta.side || 'both';
+      $('#lib-mc').value = (meta.mc_versions || ['*']).join(', ');
+      const detEngines = new Set(meta.engines || []);
+      $$('#lib-engines input[type="checkbox"]').forEach(chk => {
+        chk.checked = detEngines.has(chk.value);
+      });
+    } catch (err) {
+      dropLabel.textContent = `Selected: ${file.name}`;
+      notice(err.message, true);
+    }
+  }
+
+  drop.onclick = () => fileIn.click();
+  fileIn.onchange = () => { if (fileIn.files?.length) handleJarFile(fileIn.files[0]); };
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('drag-over'); };
+  drop.ondragleave = () => drop.classList.remove('drag-over');
+  drop.ondrop = e => {
+    e.preventDefault();
+    drop.classList.remove('drag-over');
+    if (e.dataTransfer.files?.length) handleJarFile(e.dataTransfer.files[0]);
+  };
+
+  $('#lib-upload-form').onsubmit = async e => {
+    e.preventDefault();
+    const chosenFile = stagedFile || (fileIn.files && fileIn.files[0]);
+    if (!chosenFile) {
+      notice('Select a .jar file to upload first.', true);
+      return;
+    }
+    const engines = $$('#lib-engines input[type="checkbox"]:checked').map(c => c.value);
+    if (!engines.length) {
+      notice('Select at least one compatible engine.', true);
+      return;
+    }
+    const btn = $('#lib-submit');
+    btn.disabled = true;
+    const fd = new FormData();
+    fd.append('file', chosenFile, chosenFile.name);
+    fd.append('name', $('#lib-name').value.trim());
+    fd.append('engines', engines.join(','));
+    fd.append('mc_versions', $('#lib-mc').value.trim() || '*');
+    fd.append('side', $('#lib-side').value);
+    try {
+      const created = await api('/library/mods', { method: 'POST', body: fd });
+      notice(`Added "${created.name}" to Mod Library.`);
+      await renderDownloadsPage();
+    } catch (err) {
+      notice(err.message, true);
+      btn.disabled = false;
+    }
+  };
+
+  $('#lib-filter-engine').onchange = e => {
+    libraryFilterEngine = e.target.value;
+    renderDownloadsPage();
+  };
+
+  $$('.lib-edit').forEach(btn => {
+    btn.onclick = () => {
+      const targetId = btn.dataset.id;
+      $$('.inline-edit-row[data-lib-edit]').forEach(r => {
+        if (r.dataset.libEdit === targetId) {
+          const willShow = r.classList.contains('hidden');
+          r.classList.toggle('hidden');
+          if (willShow) r.querySelector('.le-name')?.focus();
+        } else {
+          r.classList.add('hidden');
+        }
+      });
+    };
+  });
+
+  $$('.lib-edit-form').forEach(form => {
+    const mid = form.dataset.id;
+    form.querySelector('.le-cancel').onclick = () => {
+      form.closest('.inline-edit-row').classList.add('hidden');
+    };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const engines = [...form.querySelectorAll('.le-eng:checked')].map(c => c.value);
+      if (!engines.length) {
+        notice('Select at least one compatible engine.', true);
+        return;
+      }
+      const mcList = form.querySelector('.le-mc').value.split(/[,\s]+/).map(x => x.trim()).filter(Boolean);
+      try {
+        await api(`/library/mods/${encodeURIComponent(mid)}`, {
+          method: 'PATCH',
+          body: {
+            name: form.querySelector('.le-name').value.trim(),
+            engines,
+            mc_versions: mcList.length ? mcList : ['*'],
+            side: form.querySelector('.le-side').value,
+          },
+        });
+        notice('Library mod metadata updated.');
+        await renderDownloadsPage();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  });
+
+  $$('.lib-del').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm(`Delete "${btn.dataset.name}" from the Mod Library?`)) return;
+      try {
+        await api(`/library/mods/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' });
+        createSelectedMods.delete(btn.dataset.id);
+        notice(`Deleted "${btn.dataset.name}".`);
+        await renderDownloadsPage();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  });
+}
+
+function widthBucketClass(ratio) {
+  const pct = Math.max(5, Math.min(100, Math.round((ratio * 100) / 5) * 5));
+  return `w-${pct}`;
+}
+
+async function renderDiagnosticsPage(diag) {
+  const d = diag || await api('/diagnostics');
+  const memUsed = d.memory?.total_bytes ? d.memory.total_bytes - d.memory.available_bytes : 0;
+  if (!diagEdgeSid && fleet.length) diagEdgeSid = fleet[0].id;
+  const st = d.storage || { state: 'healthy', reclaimable_bytes: 0, categories: [], config: { warn_free_gb: 6, crit_free_gb: 3 } };
+  const usedPct = d.disk?.total ? widthBucketClass(d.disk.used / d.disk.total) : 'w-50';
+  const badgeCls = st.state === 'critical' ? 'error' : (st.state === 'warning' ? '' : 'running');
+
+  $('#page-diagnostics').innerHTML = `
+    <div class="stack">
+      <div class="stats-row">
+        <div class="stat-card"><small>Docker engine</small><strong>${d.docker?.ok ? esc(d.docker.version || 'OK') : 'Unreachable'}</strong></div>
+        <div class="stat-card"><small>Data disk free</small><strong>${fmtBytes(d.disk?.free)}<span>of ${fmtBytes(d.disk?.total)}</span></strong></div>
+        <div class="stat-card"><small>Host memory</small><strong>${fmtBytes(memUsed)}<span>used of ${fmtBytes(d.memory?.total_bytes)}</span></strong></div>
+      </div>
+
+      <section class="card stack">
+        <div class="row-between">
+          <div>
+            <h2>Storage Watchdog &amp; Disk Breakdown</h2>
+            <p class="hint">Monitors free space against your warning (${esc(st.config?.warn_free_gb ?? 6)} GiB) and critical (${esc(st.config?.crit_free_gb ?? 3)} GiB) thresholds, and shows what is occupying the host disk.</p>
+          </div>
+          <div class="row-gap">
+            <span class="status-badge ${badgeCls}">Watchdog: ${esc(st.state)}</span>
+            <button type="button" class="btn primary sm" id="btn-prune-docker">Reclaim unused Docker caches (${fmtBytes(st.reclaimable_bytes)})</button>
+          </div>
+        </div>
+        <div class="storage-meter"><span class="${usedPct}"></span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Storage consumer</th><th>Occupied</th><th>Share of used</th><th>Reclaimable</th></tr></thead>
+          <tbody>
+            ${(st.categories || []).map(cat => {
+              const share = d.disk?.used ? ((cat.bytes / d.disk.used) * 100).toFixed(1) + '%' : '0%';
+              return `<tr>
+                <td><strong>${esc(cat.label)}</strong></td>
+                <td>${fmtBytes(cat.bytes)}</td>
+                <td class="hint">${esc(share)}</td>
+                <td>${cat.reclaimable > 0 ? `<span class="badge-pill allow">${fmtBytes(cat.reclaimable)}</span>` : '<span class="hint">—</span>'}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table></div>
+      </section>
+
+      <section class="card">
+        <h2>Managed containers</h2>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Container</th><th>Status</th><th>Started at</th></tr></thead>
+          <tbody>
+            ${(d.containers || []).map(c => `<tr>
+              <td><code>${esc(c.name)}</code></td>
+              <td><span class="status-badge ${c.status === 'running' ? 'running' : ''}">${esc(c.status)}</span></td>
+              <td class="hint">${esc(c.started || '—')}</td>
+            </tr>`).join('') || '<tr><td colspan="3" class="hint">No managed containers.</td></tr>'}
+          </tbody>
+        </table></div>
+      </section>
+
+      <section class="card stack">
+        <div class="row-between">
+          <h2>Edge gateway connection logs</h2>
+          <select id="diag-edge-sel">
+            ${fleet.map(s => `<option value="${esc(s.id)}" ${diagEdgeSid === s.id ? 'selected' : ''}>${esc(s.spec.name)} (${esc(s.id)})</option>`).join('')}
+          </select>
+        </div>
+        <div id="diag-edge-out"><p class="hint">Select a server to inspect allowed/denied peer connections.</p></div>
+      </section>
+
+      <section class="card stack">
+        <h2>Cloudflare tunnel logs</h2>
+        <pre class="log-box" id="diag-tunnel-logs">Loading…</pre>
+      </section>
+    </div>
+  `;
+
+  async function loadEdgeLogs() {
+    const sel = $('#diag-edge-sel');
+    if (!sel || !sel.value) return;
+    diagEdgeSid = sel.value;
+    try {
+      const res = await api(`/servers/${diagEdgeSid}/edge-logs?tail=100`);
+      const lines = (res.logs || '').trim().split(/\r?\n/).filter(Boolean).reverse();
+      if (!lines.length) {
+        $('#diag-edge-out').innerHTML = '<p class="hint">No gateway connections recorded yet.</p>';
+        return;
+      }
+      const parsed = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+      if (parsed.length) {
+        $('#diag-edge-out').innerHTML = `
+          <div class="table-wrap"><table>
+            <thead><tr><th>Time (UTC)</th><th>Action</th><th>Proto / Port</th><th>Peer IP</th></tr></thead>
+            <tbody>
+              ${parsed.slice(0, 60).map(ev => `<tr>
+                <td class="hint">${esc(ev.t)}</td>
+                <td><span class="badge-pill ${ev.action === 'allow' ? 'allow' : 'deny'}">${esc(ev.action)}</span></td>
+                <td><code>${esc(ev.proto)}/${esc(ev.port)}</code></td>
+                <td><code>${esc(ev.peer)}</code></td>
+              </tr>`).join('')}
+            </tbody>
+          </table></div>
+        `;
+      } else {
+        $('#diag-edge-out').innerHTML = `<pre class="log-box">${esc(res.logs)}</pre>`;
+      }
+    } catch {
+      $('#diag-edge-out').innerHTML = '<p class="hint">Edge container logs unavailable.</p>';
+    }
+  }
+
+  $('#diag-edge-sel')?.addEventListener('change', loadEdgeLogs);
+  await loadEdgeLogs();
+
+  const pruneBtn = $('#btn-prune-docker');
+  if (pruneBtn) {
+    pruneBtn.onclick = async () => {
+      pruneBtn.disabled = true;
+      pruneBtn.textContent = 'Pruning unused images & caches…';
+      try {
+        const out = await api('/diagnostics/prune-docker', { method: 'POST' });
+        notice(`Reclaimed ${fmtBytes(out.reclaimed_bytes)} (${out.removed_images} unused images, ${out.removed_volumes} build volumes removed). Free disk: ${fmtBytes(out.disk?.free)}.`);
+        await refreshCurrentView();
+      } catch (err) {
+        notice(err.message, true);
+        pruneBtn.disabled = false;
+      }
+    };
+  }
+
+  try {
+    const t = await api('/diagnostics/tunnel-logs?tail=80');
+    $('#diag-tunnel-logs').textContent = t.logs || 'No tunnel logs yet.';
+  } catch {
+    $('#diag-tunnel-logs').textContent = 'Tunnel container not found or logs unavailable.';
+  }
+}
+
+async function renderSettingsPage() {
+  const [st, slots] = await Promise.all([api('/settings'), api('/storage/slots')]);
+  settingsCache = st;
+  const themeChoice = localStorage.getItem('mp-theme') || 'system';
+
+  $('#page-settings').innerHTML = `
+    <div class="grid-2">
+      <section class="card stack">
+        <h2>Administrator</h2>
+        <form id="pw-form" class="stack">
+          <label>Current password<input id="pw-cur" type="password" required autocomplete="current-password"></label>
+          <label>New password (16+ characters)<input id="pw-new" type="password" minlength="16" required autocomplete="new-password"></label>
+          <label>Confirm new password<input id="pw-conf" type="password" minlength="16" required autocomplete="new-password"></label>
+          <div class="row-gap">
+            <button class="btn primary" type="submit">Update password</button>
+            <button type="button" class="btn" id="revoke-btn">Sign out all sessions</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card stack">
+        <h2>Global network access</h2>
+        <p class="hint">Applied to every server's edge gateway. Deny rules always win; server allow rules override global allow when non-empty.</p>
+        <form id="global-rules-form" class="stack">
+          <label>Global allowed IPs / CIDRs / ranges<textarea id="gr-allow">${esc((st.global_rules?.allow || []).join('\n'))}</textarea></label>
+          <label>Global blocked IPs / CIDRs / ranges<textarea id="gr-deny">${esc((st.global_rules?.deny || []).join('\n'))}</textarea></label>
+          <div><button class="btn primary" type="submit">Save global rules</button></div>
+        </form>
+      </section>
+
+      <section class="card stack">
+        <h2>Backup defaults &amp; Storage watchdog</h2>
+        <p class="hint">Default backup schedule for new servers, plus free-space alerts and automatic Docker build-cache pruning.</p>
+        <form id="bdef-form" class="stack">
+          <div class="grid-2">
+            <label>Default backup interval (hours, 0=off)<input id="bd-int" type="number" min="0" max="720" value="${esc(st.backup_defaults?.interval_hours ?? 0)}" required></label>
+            <label>Keep newest backups<input id="bd-keep" type="number" min="1" max="100" value="${esc(st.backup_defaults?.keep ?? 10)}" required></label>
+          </div>
+          <div><button class="btn primary sm" type="submit">Save backup defaults</button></div>
+        </form>
+        <form id="watchdog-form" class="stack">
+          <div class="grid-2">
+            <label>Warning threshold (GiB free)<input id="wd-warn" type="number" step="0.5" min="1" max="500" value="${esc(st.storage_watchdog?.warn_free_gb ?? 6)}" required></label>
+            <label>Critical threshold (GiB free)<input id="wd-crit" type="number" step="0.5" min="0.5" max="250" value="${esc(st.storage_watchdog?.crit_free_gb ?? 3)}" required></label>
+          </div>
+          <label class="check">
+            <input type="checkbox" id="wd-autoprune" ${st.storage_watchdog?.auto_prune_docker ? 'checked' : ''}>
+            Automatically prune unused Docker build images &amp; caches when free space drops below Warning
+          </label>
+          <div><button class="btn primary sm" type="submit">Save storage watchdog</button></div>
+        </form>
+      </section>
+
+      <section class="card stack">
+        <h2>Connection info &amp; Appearance</h2>
+        <div class="kv-grid">
+          <div class="kv-box"><small>Public HTTPS URL</small><strong><code>${esc(st.public_url)}</code></strong></div>
+          <div class="kv-box"><small>Public game host</small><strong><code>${esc(st.public_game_host)}</code></strong></div>
+          <div class="kv-box"><small>Version &amp; upload cap</small><strong>v${esc(st.version)} · ${esc(st.upload_max_mb)} MiB</strong></div>
+          <div class="kv-box"><small>Password source</small><strong>${esc(st.admin_password_source)}</strong></div>
+        </div>
+        <label>Theme appearance
+          <select id="appearance-select">
+            <option value="system" ${themeChoice === 'system' ? 'selected' : ''}>System default</option>
+            <option value="light" ${themeChoice === 'light' ? 'selected' : ''}>Light</option>
+            <option value="dark" ${themeChoice === 'dark' ? 'selected' : ''}>Dark</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="card stack full">
+        <h2>Fixed storage slots</h2>
+        <p class="hint">Pre-allocated ext4 loopback volumes enforced at the Linux filesystem level.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Slot</th><th>Status</th><th>Usage</th><th>Assigned server</th><th>Action</th></tr></thead>
+          <tbody>
+            ${slots.length ? slots.map(sl => `<tr>
+              <td><code>${esc(sl.name)}</code></td>
+              <td>${sl.mounted ? 'Mounted' : 'Unmounted'}</td>
+              <td>${sl.mounted ? `${fmtBytes(sl.used_bytes)} / ${fmtBytes(sl.total_bytes)}` : '—'}</td>
+              <td>${sl.server_name ? esc(sl.server_name) : '<span class="hint">Free</span>'}</td>
+              <td><button type="button" class="btn sm danger slot-del" data-name="${esc(sl.name)}" ${sl.server_id ? 'disabled' : ''}>Delete</button></td>
+            </tr>`).join('') : '<tr><td colspan="5" class="hint">No fixed storage slots provisioned yet.</td></tr>'}
+          </tbody>
+        </table></div>
+        <form id="slot-create-form" class="row-gap">
+          <input id="sl-name" placeholder="Slot name (e.g. survival)" pattern="[a-z0-9][a-z0-9-]{0,63}" required>
+          <input id="sl-gb" type="number" min="2" max="10000" value="20" required>
+          <button class="btn primary" type="submit">Create slot (GiB)</button>
+        </form>
+      </section>
+    </div>
+  `;
+
+  $('#appearance-select').onchange = e => {
+    localStorage.setItem('mp-theme', e.target.value);
+    applyTheme();
+  };
+
+  $('#pw-form').onsubmit = async e => {
+    e.preventDefault();
+    if ($('#pw-new').value !== $('#pw-conf').value) {
+      notice('New passwords do not match.', true);
+      return;
+    }
+    try {
+      await api('/settings/admin-password', {
+        method: 'POST',
+        body: { current: $('#pw-cur').value, new: $('#pw-new').value },
+      });
+      e.target.reset();
+      notice('Administrator password updated and other sessions revoked.');
+      await renderSettingsPage();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $('#revoke-btn').onclick = async () => {
+    try {
+      await api('/settings/sessions/revoke', { method: 'POST' });
+      showLogin();
+      notice('All sessions signed out.');
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $('#global-rules-form').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api('/settings/rules', {
+        method: 'PUT',
+        body: { allow: cidrs($('#gr-allow').value), deny: cidrs($('#gr-deny').value) },
+      });
+      notice('Global network rules saved and applied to all servers.');
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $('#bdef-form').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api('/settings/backup-defaults', {
+        method: 'PUT',
+        body: { interval_hours: Number($('#bd-int').value), keep: Number($('#bd-keep').value) },
+      });
+      notice('Backup defaults saved.');
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $('#watchdog-form').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api('/settings/storage-watchdog', {
+        method: 'PUT',
+        body: {
+          warn_free_gb: Number($('#wd-warn').value),
+          crit_free_gb: Number($('#wd-crit').value),
+          auto_prune_docker: $('#wd-autoprune').checked,
+        },
+      });
+      notice('Storage watchdog thresholds saved.');
+      await refreshCurrentView();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $('#slot-create-form').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api('/storage/slots', {
+        method: 'POST',
+        body: { name: $('#sl-name').value.trim(), gb: Number($('#sl-gb').value) },
+      });
+      notice('Fixed storage slot created.');
+      await renderSettingsPage();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+
+  $$('.slot-del').forEach(btn => {
+    btn.onclick = async () => {
+      if (!confirm(`Delete fixed storage slot ${btn.dataset.name}?`)) return;
+      try {
+        await api(`/storage/slots/${encodeURIComponent(btn.dataset.name)}`, { method: 'DELETE' });
+        notice('Storage slot deleted.');
+        await renderSettingsPage();
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+  });
+}
+
+// Wire top-bar, nav, dialogs, and forms
+$('#theme-toggle').onclick = () => {
+  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  localStorage.setItem('mp-theme', current === 'dark' ? 'light' : 'dark');
+  applyTheme();
+};
+
+$('#pill-signout').onclick = async () => {
+  try {
+    await api('/session', { method: 'DELETE' });
+    showLogin();
+  } catch (err) {
+    notice(err.message, true);
+  }
+};
+
+$('#login-form').onsubmit = async e => {
+  e.preventDefault();
+  const btn = e.submitter;
+  btn.disabled = true;
+  try {
+    await api('/session', { method: 'POST', body: { password: new FormData(e.target).get('password') } });
+    e.target.reset();
+    notice('');
+    await refreshCurrentView();
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+$$('.nav-item[data-route]').forEach(btn => {
+  btn.onclick = () => {
+    setRoute(btn.dataset.route);
+    refreshCurrentView();
+  };
+});
+
+$('#nav-create').onclick = openCreateDialog;
+$('#close-create').onclick = () => $('#create-dialog').close();
+$('#close-text').onclick = () => $('#text-dialog').close();
+$('#btn-refresh').onclick = () => refreshCurrentView();
+
+$('#add-port').onclick = () => addPortRow($('#port-rows'));
+$('#add-player').onclick = () => addPlayerRow($('#player-rows'));
+$('#c-storage').onchange = () => {
+  $('#c-slot-wrap').hidden = $('#c-storage').value !== 'fixed';
+};
+$('#c-engine').onchange = () => {
+  const prevEngine = $('#c-engine').dataset.prev || '';
+  if (prevEngine === 'SPONGEVANILLA' && $('#c-engine').value !== 'SPONGEVANILLA') {
+    $('#c-engine-version').value = '';
+  }
+  $('#c-engine').dataset.prev = $('#c-engine').value;
+  populateVersionSelect($('#c-version-select'), $('#c-version'), $('#c-engine').value, $('#c-version').value);
+  autoSyncJavaForMc($('#c-version').value, $('#c-java'));
+  updateCreateModHint();
+};
+$('#c-version-select').onchange = () => {
+  const sel = $('#c-version-select');
+  const inp = $('#c-version');
+  if (sel.value === '__custom__') {
+    inp.classList.remove('hidden');
+    inp.focus();
+  } else {
+    inp.classList.add('hidden');
+    inp.value = sel.value;
+    autoSyncJavaForMc(inp.value, $('#c-java'));
+    if ($('#c-engine').value === 'SPONGEVANILLA') $('#c-engine-version').value = '';
+    updateCreateModHint();
+  }
+};
+$('#c-ver-refresh').onclick = async () => {
+  const btn = $('#c-ver-refresh');
+  btn.disabled = true;
+  btn.textContent = 'Refreshing…';
+  try {
+    await ensureVersionsFeed(true);
+    populateVersionSelect($('#c-version-select'), $('#c-version'), $('#c-engine').value, $('#c-version').value);
+    autoSyncJavaForMc($('#c-version').value, $('#c-java'));
+    updateCreateModHint();
+    notice('Refreshed live Minecraft & loader releases.');
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '↻ Refresh releases';
+  }
+};
+$('#c-version').oninput = updateCreateModHint;
+$('#c-auth-yes').onchange = updateCreateModHint;
+$('#c-auth-no').onchange = updateCreateModHint;
+$('#c-mods-all').onclick = () => {
+  const engine = $('#c-engine').value;
+  const mc = $('#c-version').value.trim();
+  for (const m of libraryCache) {
+    if (isModCompatible(m, engine, mc)) createSelectedMods.add(m.id);
+  }
+  renderCreateCascadeMenu(engine, mc);
+};
+$('#c-mods-none').onclick = () => {
+  createSelectedMods.clear();
+  renderCreateCascadeMenu($('#c-engine').value, $('#c-version').value.trim());
+};
+
+$('#text-form').onsubmit = async e => {
+  e.preventDefault();
+  const sid = e.target.dataset.sid;
+  const path = e.target.dataset.path;
+  try {
+    await api(`/servers/${sid}/files/text`, {
+      method: 'PUT',
+      body: { path, content: $('#text-editor').value },
+    });
+    $('#text-dialog').close();
+    notice(`Saved ${path}.`);
+  } catch (err) {
+    notice(err.message, true);
+  }
+};
+
+$('#create-form').onsubmit = async e => {
+  e.preventDefault();
+  const form = e.target;
+  const fd = new FormData(form);
+  const btn = e.submitter;
+  const spec = {
+    name: fd.get('name').trim(),
+    engine: fd.get('engine'),
+    version: fd.get('version').trim(),
+    engine_version: fd.get('engine_version').trim(),
+    java: Number(fd.get('java')),
+    memory_mb: Number(fd.get('memory_mb')),
+    cpus: Number(fd.get('cpus')),
+    storage: fd.get('storage'),
+    storage_gb: Number(fd.get('storage_gb')),
+    fixed_slot: fd.get('fixed_slot') || '',
+    sftp_port: Number(fd.get('sftp_port')),
+    sftp_key: fd.get('sftp_key').trim(),
+    sftp_password: fd.get('sftp_password') || '',
+    require_mod: fd.get('auth_choice') === 'yes',
+    library_mods: [...$('#c-library-mods').querySelectorAll('.c-lib-check:checked')].map(c => c.value),
+    eula: fd.has('eula'),
+    ports: portsFrom($('#port-rows')),
+    players: playersFrom($('#player-rows')),
+    rules: { allow: cidrs(fd.get('allow')), deny: cidrs(fd.get('deny')) },
+    backup: { interval_hours: Number(fd.get('backup_interval')), keep: Number(fd.get('backup_keep')) },
+  };
+  btn.disabled = true;
+  try {
+    const res = await api('/servers', { method: 'POST', body: spec });
+    selected = res.id;
+    detailTab = 'overview';
+    $('#create-dialog').close();
+    form.reset();
+    createSelectedMods.clear();
+    $('#port-rows').replaceChildren();
+    addPortRow($('#port-rows'));
+    $('#player-rows').replaceChildren();
+    $('#c-slot-wrap').hidden = true;
+    setRoute('servers');
+    notice('Server provisioning queued.');
+    await refreshCurrentView();
+  } catch (err) {
+    notice(err.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+window.addEventListener('hashchange', () => {
+  setRoute(parseRoute());
+  if (authed) refreshCurrentView();
+});
+
+addPortRow($('#port-rows'));
+setRoute(parseRoute());
+loadHealth();
+refreshCurrentView();
+setInterval(() => {
+  if (authed && route === 'servers' && !$('#create-dialog').open && !$('#text-dialog').open && !document.hidden) {
+    refreshCurrentView();
+  }
+}, 7000);

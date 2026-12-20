@@ -1,0 +1,46 @@
+plugins {
+    id 'java'
+}
+
+def spongeApi = project.property('sponge_api')
+def apiMajor = project.property('api_major')
+def javaRel = Integer.parseInt(project.property('java_release').toString())
+
+group = 'dev.minepanel'
+version = '0.2.0'
+base {
+    archivesName = "minepanel-sponge-api${apiMajor}"
+}
+
+repositories {
+    mavenCentral()
+    maven { url 'https://repo.spongepowered.org/repository/maven-public/' }
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir 'common/src/main/java'
+        }
+    }
+}
+
+dependencies {
+    compileOnly "org.spongepowered:spongeapi:${spongeApi}"
+}
+
+processResources {
+    inputs.property 'api_major', apiMajor
+    inputs.property 'api_next', Integer.parseInt(apiMajor.toString()) + 1
+    filesMatching('META-INF/sponge_plugins.json') {
+        expand([
+            api_major: apiMajor,
+            api_next: Integer.parseInt(apiMajor.toString()) + 1,
+        ])
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = javaRel
+}

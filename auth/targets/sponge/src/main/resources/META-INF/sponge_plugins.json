@@ -1,0 +1,1 @@
+{"loader":{"name":"java_plain","version":"1.0"},"license":"MIT","plugins":[{"id":"minepanel_auth","name":"MinePanel Authentication","version":"0.2.0","entrypoint":"dev.minepanel.auth.MinePanelSponge","description":"Required pre-world client authentication","dependencies":[{"id":"spongeapi","version":"[${api_major}.0.0,${api_next}.0.0)","load-order":"after","optional":false}]}]}

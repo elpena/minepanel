@@ -1,0 +1,7 @@
+# Run Caddy on the HOST so its upstream is the loopback-only management port.
+minecraft.example.com {
+    request_body {
+        max_size 110MB
+    }
+    reverse_proxy 127.0.0.1:8000
+}

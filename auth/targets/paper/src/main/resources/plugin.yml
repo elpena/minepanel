@@ -1,0 +1,6 @@
+name: MinePanelAuth
+version: 0.2.0
+main: dev.minepanel.auth.MinePanelPlugin
+api-version: '1.20'
+description: Required client authentication in an isolated pre-authentication world.
+load: POSTWORLD

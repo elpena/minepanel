@@ -1,0 +1,11 @@
+pluginManagement {
+    repositories {
+        maven { url 'https://maven.minecraftforge.net/' }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+    plugins {
+        id 'net.minecraftforge.gradle' version "${fg_version}"
+    }
+}
+rootProject.name = 'minepanel-forge-legacy'

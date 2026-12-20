@@ -1,0 +1,59 @@
+plugins {
+    id 'net.minecraftforge.gradle'
+}
+
+def mcVer = project.property('mc_version')
+def forgeVer = project.property('forge_version')
+def forgeMajor = project.property('forge_major')
+def mcNext = project.property('mc_next')
+def javaRel = Integer.parseInt(project.property('java_release').toString())
+
+group = 'dev.minepanel'
+version = '0.2.0'
+base {
+    archivesName = "minepanel-forge-${mcVer}"
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir 'common/src/main/java'
+        }
+    }
+}
+
+minecraft {
+    mappings channel: 'official', version: "${mcVer}"
+}
+
+repositories {
+    mavenCentral()
+    exclusiveContent {
+        forRepository { maven { url 'https://libraries.minecraft.net/' } }
+        filter { includeGroup 'org.lwjgl' }
+    }
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${mcVer}-${forgeVer}"
+}
+
+processResources {
+    inputs.property 'mc_version', mcVer
+    inputs.property 'mc_next', mcNext
+    inputs.property 'forge_major', forgeMajor
+    filesMatching('META-INF/mods.toml') {
+        expand([mc_version: mcVer, mc_next: mcNext, forge_major: forgeMajor])
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = javaRel
+}
+
+afterEvaluate {
+    if (tasks.names.contains('reobfJar')) {
+        tasks.named('jar').configure { finalizedBy 'reobfJar' }
+    }
+}

@@ -1,0 +1,18 @@
+[Unit]
+Description=MinePanel Minecraft control plane
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=@DATA_DIR@
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=@INSTALL_DIR@
+ExecStart=/usr/bin/docker compose @COMPOSE_FILES@ up -d @SERVICES@
+# Stop only the control plane. Individual game servers are managed through the UI.
+ExecStop=/usr/bin/docker compose @COMPOSE_FILES@ stop @SERVICES@
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MinePanel · Player Mod Downloads</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/join.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="topbar">
+      <a class="brand" href="/join.html">
+        <span class="brand-badge">MP</span>
+        <span class="brand-text">
+          <span class="brand-title">MinePanel</span>
+          <span class="brand-version" id="join-version">v0.2.0</span>
+        </span>
+      </a>
+      <div class="topbar-pills">
+        <button type="button" class="pill" id="theme-toggle">☾ Theme</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="page-head">
+      <h1>Player Mod Downloads</h1>
+      <p class="page-subtitle">Download the MinePanel authentication mod matching your server loader and Minecraft version.</p>
+    </div>
+
+    <div class="stack">
+      <section class="card">
+        <h2>How to join</h2>
+        <p class="hint">1. Click <strong>Download Player Pack (.zip)</strong> for your server below — it includes <strong>both</strong> the matching mod engine installer (<code>installer/</code>), all required client mods (<code>mods/</code>), and <code>HOW-TO-INSTALL.txt</code>.</p>
+        <p class="hint">2. Run the <code>.jar</code> inside <code>installer/</code> first to install the mod loader profile into your Minecraft Launcher, then copy all <code>.jar</code> files from <code>mods/</code> into <code>.minecraft/mods</code> (do not put the installer JAR inside <code>mods/</code>).</p>
+        <p class="hint">3. Launch Minecraft with that profile, connect to the join address, and sign in with your assigned email and server password (never your Microsoft password).</p>
+      </section>
+
+      <section class="card" id="join-servers">
+        <h2>Server modpacks</h2>
+        <div id="servers-modpacks-body" class="stack">Loading…</div>
+      </section>
+
+      <section class="card" id="join-catalog">
+        <h2>Individual login mods by loader</h2>
+        <div id="catalog-body" class="stack">Loading…</div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

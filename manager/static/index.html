@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MinePanel · Server Control</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="topbar">
+      <a class="brand" href="#/servers">
+        <span class="brand-badge">MP</span>
+        <span class="brand-text">
+          <span class="brand-title">MinePanel</span>
+          <span class="brand-version" id="app-version">v0.2.0</span>
+        </span>
+      </a>
+      <div class="topbar-pills">
+        <span class="pill hidden" id="pill-status"><span class="dot-indicator" id="pill-status-dot"></span><span id="pill-status-text">No servers yet</span></span>
+        <button type="button" class="pill" id="theme-toggle">☾ Theme</button>
+        <span class="pill hidden" id="pill-docker">Docker: checking…</span>
+        <span class="pill hidden" id="pill-disk">Disk: checking…</span>
+        <span class="pill hidden" id="pill-user">admin</span>
+        <button type="button" class="pill hidden" id="pill-signout">Sign out</button>
+      </div>
+    </div>
+    <div class="nav-wrap hidden" id="nav-wrap">
+      <nav class="nav-bar" aria-label="Main navigation">
+        <button type="button" class="nav-item active" data-route="servers">▦ Servers</button>
+        <button type="button" class="nav-item" id="nav-create">＋ Create server</button>
+        <button type="button" class="nav-item" data-route="downloads">⇩ Mod library</button>
+        <button type="button" class="nav-item" data-route="diagnostics">⚕ Diagnostics</button>
+        <button type="button" class="nav-item" data-route="settings">⚙ Settings &amp; Access</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="notice" class="notice" role="status" hidden></div>
+
+    <section id="login-view" class="card login-card" hidden>
+      <h2>Sign in to MinePanel</h2>
+      <p class="hint">Enter the administrator password to manage servers, network policies, and players.</p>
+      <form id="login-form" class="stack">
+        <label>
+          Administrator password
+          <input name="password" type="password" autocomplete="current-password" minlength="16" required>
+        </label>
+        <button class="btn primary" type="submit">Sign in</button>
+      </form>
+    </section>
+
+    <section id="app-view" hidden>
+      <div class="page-head">
+        <h1 id="page-title">Servers</h1>
+        <p class="page-subtitle" id="page-subtitle">Provision and manage isolated Minecraft Java containers.</p>
+        <div class="page-actions-row">
+          <button type="button" class="btn sm" id="btn-refresh">Refresh</button>
+          <span class="status-note" id="refresh-note">Auto-refresh every 7 s</span>
+        </div>
+      </div>
+
+      <div id="page-servers">
+        <div id="stats" class="stats-row"></div>
+        <div id="servers-grid" class="server-grid"></div>
+        <section id="server-detail" class="card detail-panel" hidden></section>
+      </div>
+
+      <div id="page-downloads" hidden></div>
+      <div id="page-diagnostics" hidden></div>
+      <div id="page-settings" hidden></div>
+    </section>
+  </main>
+
+  <dialog id="create-dialog">
+    <form id="create-form" class="stack">
+      <div class="dialog-head">
+        <h2>Create Minecraft server</h2>
+        <button type="button" class="btn sm" id="close-create">Close</button>
+      </div>
+      <div class="grid-2">
+        <label class="full">Server name<input name="name" placeholder="Survival World" required maxlength="64"></label>
+        <label>Engine
+          <select name="engine" id="c-engine">
+            <option>VANILLA</option>
+            <option>PAPER</option>
+            <option>FABRIC</option>
+            <option>FORGE</option>
+            <option>NEOFORGE</option>
+            <option>QUILT</option>
+            <option>SPONGEVANILLA</option>
+          </select>
+        </label>
+        <label>
+          <span class="row-between">
+            <span>Minecraft version</span>
+            <button type="button" class="link-btn" id="c-ver-refresh" title="Check Mojang &amp; loader feeds for newly launched releases">↻ Refresh releases</button>
+          </span>
+          <select id="c-version-select">
+            <option value="1.21.1">1.21.1</option>
+            <option value="__custom__">Custom version…</option>
+          </select>
+          <input name="version" id="c-version" value="1.21.1" class="hidden" placeholder="Enter exact version (e.g. 1.21.4)" required>
+        </label>
+        <label>
+          <span id="c-build-label">Engine / loader build</span>
+          <input name="engine_version" id="c-engine-version" list="c-build-datalist" placeholder="Optional: leave empty for recommended">
+          <datalist id="c-build-datalist"></datalist>
+          <small class="hint-inline" id="c-build-hint">Example: leave empty for latest/recommended build.</small>
+        </label>
+        <label>Java runtime
+          <select name="java" id="c-java">
+            <option value="21">Java 21</option>
+            <option value="25">Java 25</option>
+            <option value="17">Java 17</option>
+            <option value="11">Java 11</option>
+            <option value="8">Java 8</option>
+          </select>
+        </label>
+        <label>RAM limit (MiB)<input name="memory_mb" type="number" value="4096" min="1024" max="262144" required></label>
+        <label>CPU cores<input name="cpus" type="number" value="2" min="0.5" max="128" step="0.5" required></label>
+        <label>Storage mode
+          <select name="storage" id="c-storage">
+            <option value="dynamic">Dynamic (grows with world)</option>
+            <option value="fixed">Fixed capacity volume</option>
+          </select>
+        </label>
+        <label>Fixed capacity (GiB)<input name="storage_gb" id="c-storage-gb" type="number" value="20" min="2" max="10000" required></label>
+        <label class="full" id="c-slot-wrap" hidden>Fixed storage slot
+          <select name="fixed_slot" id="c-fixed-slot">
+            <option value="">Create a new slot automatically</option>
+          </select>
+        </label>
+      </div>
+
+      <div>
+        <h3>Published ports</h3>
+        <p class="hint">Add TCP 25565 for Minecraft Java and UDP 24454 if using Simple Voice Chat.</p>
+        <div id="port-rows"></div>
+        <button type="button" class="btn sm" id="add-port">＋ Add port</button>
+      </div>
+
+      <div class="auth-prompt-card stack">
+        <div class="row-between">
+          <div>
+            <h3>Add MinePanel login authentication to this server?</h3>
+            <p class="hint">Prompts players in-game for their assigned email &amp; server password before entering the world, and kicks unauthenticated clients.</p>
+          </div>
+          <span class="badge-pill" id="c-auth-badge">Checking…</span>
+        </div>
+        <div class="choice-row">
+          <label class="choice-pill">
+            <input type="radio" name="auth_choice" id="c-auth-yes" value="yes">
+            <span><strong>Yes</strong> — Require MinePanel email &amp; password login</span>
+          </label>
+          <label class="choice-pill">
+            <input type="radio" name="auth_choice" id="c-auth-no" value="no" checked>
+            <span><strong>No</strong> — Standard Mojang online-mode + whitelist</span>
+          </label>
+        </div>
+        <p class="hint" id="c-mod-support"></p>
+      </div>
+
+      <div class="cascade-card stack" id="c-cascade-wrap">
+        <div class="row-between">
+          <div>
+            <h3>Compatible library mods &amp; plugins</h3>
+            <p class="hint" id="c-cascade-sub">Automatically filtered by your selected engine and Minecraft version.</p>
+          </div>
+          <div class="row-gap">
+            <button type="button" class="btn sm" id="c-mods-all">Select all</button>
+            <button type="button" class="btn sm" id="c-mods-none">Clear</button>
+          </div>
+        </div>
+        <div id="c-library-mods" class="cascade-list"></div>
+      </div>
+
+      <div>
+        <h3>Whitelisted players</h3>
+        <div id="player-rows"></div>
+        <button type="button" class="btn sm" id="add-player">＋ Add player</button>
+      </div>
+
+      <div class="grid-2">
+        <label>Allowed IPs / CIDRs / ranges<textarea name="allow" placeholder="Empty = inherit global or allow all&#10;10.0.0.0/24&#10;192.168.1.10-192.168.1.50"></textarea></label>
+        <label>Blocked IPs / CIDRs / ranges<textarea name="deny" placeholder="Deny takes precedence&#10;203.0.113.7/32"></textarea></label>
+        <label>SFTP host port<input name="sftp_port" type="number" value="2022" min="1024" max="65535" required></label>
+        <label>SFTP password (optional, 8+ chars)<input name="sftp_password" type="password" minlength="8" autocomplete="new-password"></label>
+        <label class="full">SFTP OpenSSH public key (optional)<textarea name="sftp_key" placeholder="ssh-ed25519 AAAA…"></textarea></label>
+        <label>Auto-backup interval (hours, 0=off)<input name="backup_interval" id="c-backup-interval" type="number" value="0" min="0" max="720" required></label>
+        <label>Keep newest backups<input name="backup_keep" id="c-backup-keep" type="number" value="10" min="1" max="100" required></label>
+      </div>
+
+      <label class="check">
+        <input name="eula" type="checkbox" required>
+        I accept the <a href="https://www.minecraft.net/eula" target="_blank" rel="noopener">Minecraft EULA</a>.
+      </label>
+
+      <div class="row-between">
+        <span class="hint">Isolated Docker network · RCON enabled internally</span>
+        <button class="btn primary" type="submit">Create server</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="text-dialog">
+    <form id="text-form" class="stack">
+      <div class="dialog-head">
+        <h2 id="text-dialog-title">Edit file</h2>
+        <button type="button" class="btn sm" id="close-text">Close</button>
+      </div>
+      <textarea id="text-editor" class="text-editor"></textarea>
+      <div class="row-between">
+        <span class="hint" id="text-path-label"></span>
+        <button class="btn primary" type="submit">Save file</button>
+      </div>
+    </form>
+  </dialog>
+
+  <template id="port-row-tpl">
+    <div class="port-row">
+      <label>Host port<input type="number" class="port-host" value="25565" min="1024" max="65535" required></label>
+      <label>Container port<input type="number" class="port-target" value="25565" min="1" max="65535" required></label>
+      <label>Protocol
+        <select class="port-protocol">
+          <option value="tcp">TCP</option>
+          <option value="udp">UDP</option>
+        </select>
+      </label>
+      <button type="button" class="btn sm remove">Remove</button>
+    </div>
+  </template>
+
+  <template id="player-row-tpl">
+    <fieldset class="player-row">
+      <legend>Whitelisted player</legend>
+      <div class="grid-2">
+        <label>Minecraft username<input class="player-name" required pattern="[A-Za-z0-9_]{3,16}" autocomplete="off"></label>
+        <label>UUID (auto-filled on blur)<input class="player-uuid" placeholder="Optional: auto-resolved from Mojang"></label>
+        <label>Email<input class="player-email" type="email" required autocomplete="off"></label>
+        <label>Server password (12+ chars)<input class="player-password" type="password" minlength="12" required autocomplete="new-password"></label>
+      </div>
+      <button type="button" class="btn sm remove">Remove player</button>
+    </fieldset>
+  </template>
+</body>
+</html>

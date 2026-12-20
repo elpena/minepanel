@@ -1,0 +1,20 @@
+modLoader="javafml"
+loaderVersion="[${forge_major},)"
+license="MIT"
+[[mods]]
+modId="minepanel_auth"
+version="0.2.0"
+displayName="MinePanel Authentication"
+description='''Required server-scoped email/password authentication before world entry.'''
+[[dependencies.minepanel_auth]]
+modId="forge"
+mandatory=true
+versionRange="[${forge_major},)"
+ordering="NONE"
+side="BOTH"
+[[dependencies.minepanel_auth]]
+modId="minecraft"
+mandatory=true
+versionRange="[${mc_version},${mc_next})"
+ordering="NONE"
+side="BOTH"

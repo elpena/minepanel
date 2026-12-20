@@ -1,0 +1,20 @@
+services:
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.0
+    container_name: minepanel-tunnel
+    restart: unless-stopped
+    network_mode: host
+    user: "${CLOUDFLARED_UID:-1000}:${CLOUDFLARED_GID:-1000}"
+    command: ["--no-autoupdate", "tunnel", "--config", "/etc/cloudflared/config.yml", "run"]
+    volumes:
+      - "${CLOUDFLARED_DIRECTORY:?Set CLOUDFLARED_DIRECTORY}/minepanel-config.yml:/etc/cloudflared/config.yml:ro"
+      - "${CLOUDFLARED_DIRECTORY:?Set CLOUDFLARED_DIRECTORY}/${CLOUDFLARED_TUNNEL_ID:?Set CLOUDFLARED_TUNNEL_ID}.json:/etc/cloudflared/tunnel.json:ro"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}

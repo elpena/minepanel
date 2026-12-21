@@ -18,6 +18,9 @@ DEST_DATA="/srv/minepanel"
 NEW_GAME_HOST=""
 NEW_PUBLIC_URL=""
 MIGRATE_CF=""
+SETUP_CF=""
+CF_HOSTNAME=""
+CF_TUNNEL_NAME="minepanel"
 ASSUME_YES=0
 REPO="${MINEPANEL_REPO:-elpena/minepanel}"
 
@@ -84,6 +87,16 @@ if [ "$ASSUME_YES" -eq 0 ]; then
     read -r -p "Cloudflare Tunnel detected. Migrate tunnel config from $CF_DIR? [Y/n]: " ans
     case "${ans:-Y}" in [Nn]*) MIGRATE_CF="n" ;; *) MIGRATE_CF="y" ;; esac
   fi
+  if { [ -z "$CF_ID" ] || [ "$MIGRATE_CF" = "n" ]; } && [ -z "$SETUP_CF" ]; then
+    read -r -p "Would you like to set up a new Cloudflare Tunnel on the destination? [y/N]: " ans
+    case "${ans:-N}" in [Yy]*) SETUP_CF="y" ;; *) SETUP_CF="n" ;; esac
+  fi
+  if [ "$SETUP_CF" = "y" ]; then
+    read -r -p "Public HTTPS hostname for Cloudflare Tunnel (e.g. panel.example.com): " CF_HOSTNAME
+    [ -n "$CF_HOSTNAME" ] || die "Cloudflare Tunnel hostname is required."
+    read -r -p "Cloudflare Tunnel name [$CF_TUNNEL_NAME]: " ans; CF_TUNNEL_NAME="${ans:-$CF_TUNNEL_NAME}"
+    NEW_PUBLIC_URL="https://$CF_HOSTNAME"
+  fi
 fi
 
 SSH_OPTS=(-p "$SSH_PORT" -o StrictHostKeyChecking=accept-new)
@@ -96,6 +109,7 @@ echo "  Destination : $DEST:$SSH_PORT  (app: $DEST_DIR, data: $DEST_DATA)"
 [ -n "$NEW_GAME_HOST" ] && echo "  Game host   : $NEW_GAME_HOST"
 [ -n "$NEW_PUBLIC_URL" ] && echo "  Public URL  : $NEW_PUBLIC_URL"
 [ "$MIGRATE_CF" = "y" ] && echo "  Cloudflare  : migrate $CF_DIR"
+[ "$SETUP_CF" = "y" ] && echo "  Cloudflare  : set up new tunnel '$CF_TUNNEL_NAME' -> https://$CF_HOSTNAME"
 echo
 if [ "$ASSUME_YES" -eq 0 ]; then
   read -r -p "Stop MinePanel and game servers on THIS machine and proceed? [y/N]: " confirm
@@ -180,6 +194,47 @@ if [ "$MIGRATE_CF" = "y" ] && [ -n "$CF_DIR" ] && [ -d "$CF_DIR" ]; then
     "$DEST:/etc/cloudflared/"
   ssh -t "${SSH_OPTS[@]}" "$DEST" "sudo sed -i 's|$CF_DIR|/etc/cloudflared|g' /etc/cloudflared/minepanel-config.yml 2>/dev/null || true"
   ok "Cloudflare Tunnel config migrated"
+fi
+
+# Optional new Cloudflare Tunnel setup on destination
+if [ "$SETUP_CF" = "y" ] && [ -n "$CF_HOSTNAME" ]; then
+  log "Setting up new Cloudflare Tunnel '$CF_TUNNEL_NAME' for $CF_HOSTNAME on $DEST..."
+  DEST_PORT="$(grep '^PANEL_PORT=' "$TMP_ENV" | cut -d= -f2 || echo 8080)"
+  DEST_PORT="${DEST_PORT:-8080}"
+  ssh -t "${SSH_OPTS[@]}" "$DEST" "set -euo pipefail
+    sudo mkdir -p /etc/cloudflared
+    sudo docker run --rm -it -v /etc/cloudflared:/home/nonroot/.cloudflared cloudflare/cloudflared:2026.12.0 tunnel login
+    CREATE_OUT=\$(sudo docker run --rm -v /etc/cloudflared:/home/nonroot/.cloudflared cloudflare/cloudflared:2026.12.0 tunnel create '$CF_TUNNEL_NAME')
+    echo \"\$CREATE_OUT\"
+    TID=\$(echo \"\$CREATE_OUT\" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -n1)
+    [ -n \"\$TID\" ] || { echo 'Could not detect tunnel ID' >&2; exit 1; }
+    sudo docker run --rm -v /etc/cloudflared:/home/nonroot/.cloudflared cloudflare/cloudflared:2026.12.0 tunnel route dns '$CF_TUNNEL_NAME' '$CF_HOSTNAME'
+    sudo tee /etc/cloudflared/minepanel-config.yml >/dev/null <<EOF
+tunnel: \$TID
+credentials-file: /etc/cloudflared/\$TID.json
+ingress:
+  - hostname: $CF_HOSTNAME
+    service: http://127.0.0.1:$DEST_PORT
+  - service: http_status:404
+EOF
+    sudo python3 - '$DEST_DIR/.env' \"\$TID\" '$CF_HOSTNAME' <<'PY'
+import re, sys
+path, tid, host = sys.argv[1:]
+text = open(path).read()
+def set_kv(k, v):
+    global text
+    if re.search(rf'^{k}=', text, re.M):
+        text = re.sub(rf'^{k}=.*$', f'{k}={v}', text, flags=re.M)
+    else:
+        text += f'\n{k}={v}\n'
+set_kv('CLOUDFLARED_TUNNEL_ID', tid)
+set_kv('CLOUDFLARED_DIRECTORY', '/etc/cloudflared')
+set_kv('PANEL_PUBLIC_URL', f'https://{host}')
+set_kv('COOKIE_SECURE', 'true')
+open(path, 'w').write(text)
+PY
+    sudo chmod 600 '$DEST_DIR/.env'"
+  ok "New Cloudflare Tunnel configured for https://$CF_HOSTNAME"
 fi
 
 # Start MinePanel on destination

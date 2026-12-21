@@ -44,6 +44,7 @@
       <h2>Sign in to MinePanel</h2>
       <p class="hint">Enter the administrator password to manage servers, network policies, and players.</p>
       <form id="login-form" class="stack">
+        <div id="login-error" class="notice error" role="alert" hidden></div>
         <label>
           Administrator password
           <input name="password" type="password" autocomplete="current-password" minlength="16" required>

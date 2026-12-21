@@ -1080,10 +1080,10 @@ def create_app(root=None, runtime=None):
     @app.post('/api/servers/{sid}/actions/{action}', status_code=202, dependencies=[Depends(session)])
     def action(sid: str, action: str):
         row = get(sid)
-        if action not in {'start', 'stop', 'restart', 'backup', 'retry'}:
+        if action not in {'start', 'stop', 'kill', 'restart', 'backup', 'retry'}:
             raise HTTPException(404, 'Unknown action')
 
-        if action in {'stop', 'restart', 'retry'}:
+        if action in {'stop', 'kill', 'restart', 'retry'}:
             metrics.close_rcon(sid)
 
         def run():

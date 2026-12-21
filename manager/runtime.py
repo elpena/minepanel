@@ -358,6 +358,12 @@ class Runtime:
         except NotFound:
             pass
 
+    def kill(self, sid):
+        try:
+            self.container(sid, 'game').kill()
+        except NotFound:
+            pass
+
     def stop_all(self, sid):
         # Close entry points before stopping the game.
         for role in ('edge', 'sftp', 'game'):

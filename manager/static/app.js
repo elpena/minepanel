@@ -3,18 +3,97 @@ const $$ = s => [...document.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function resolveTheme(choice) {
-  if (choice === 'dark' || choice === 'light') return choice;
+  if (choice === 'dark' || choice === 'light' || choice === 'glass') return choice;
   return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function contrastTextFor(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
+  if (!m) return '#ffffff';
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.62 ? '#0a0a0a' : '#ffffff';
 }
 
 function applyTheme() {
   const choice = localStorage.getItem('mp-theme') || 'system';
   const mode = resolveTheme(choice);
-  document.documentElement.setAttribute('data-theme', mode);
+  const contrast = localStorage.getItem('mp-contrast') || 'standard';
+  const accent = localStorage.getItem('mp-accent') || '';
+  const bg = localStorage.getItem('mp-bg') || '';
+  const textCol = localStorage.getItem('mp-text') || '';
+  const surfaceCol = localStorage.getItem('mp-surface') || '';
+  const root = document.documentElement;
+  root.setAttribute('data-theme', mode);
+  root.setAttribute('data-contrast', contrast);
+  if (accent && /^#[0-9a-f]{6}$/i.test(accent)) {
+    root.style.setProperty('--primary-bg', accent);
+    root.style.setProperty('--primary-fg', contrastTextFor(accent));
+    root.style.setProperty('--badge-bg', accent);
+    root.style.setProperty('--badge-fg', contrastTextFor(accent));
+  } else {
+    root.style.removeProperty('--primary-bg');
+    root.style.removeProperty('--primary-fg');
+    root.style.removeProperty('--badge-bg');
+    root.style.removeProperty('--badge-fg');
+  }
+  const isLightBg = bg && /^#[0-9a-f]{6}$/i.test(bg) ? contrastTextFor(bg) === '#0a0a0a' : (mode === 'light');
+  if (bg && /^#[0-9a-f]{6}$/i.test(bg)) {
+    root.style.setProperty('--bg', bg);
+    const n = parseInt(bg.slice(1), 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    if (document.body) {
+      document.body.style.backgroundColor = bg;
+      if (mode === 'glass') {
+        document.body.style.backgroundImage =
+          `radial-gradient(680px 520px at 14% 20%, rgba(163, 230, 53, 0.22), transparent 58%), ` +
+          `radial-gradient(760px 540px at 84% 16%, rgba(56, 189, 248, 0.26), transparent 60%), ` +
+          `linear-gradient(135deg, rgba(${r},${g},${b},0.92), rgba(${r},${g},${b},0.78))`;
+      } else {
+        document.body.style.backgroundImage = '';
+      }
+    }
+    root.style.setProperty('--surface', isLightBg ? `rgba(${r},${g},${b},0.82)` : `rgba(${r},${g},${b},0.85)`);
+    root.style.setProperty('--surface-2', isLightBg ? `rgba(0,0,0,0.06)` : `rgba(255,255,255,0.06)`);
+    root.style.setProperty('--text', isLightBg ? '#0a0a0a' : '#f8fafc');
+    root.style.setProperty('--muted', isLightBg ? 'rgba(10,10,10,0.72)' : 'rgba(226,232,240,0.78)');
+    root.style.setProperty('--border', isLightBg ? 'rgba(0,0,0,0.22)' : 'rgba(255,255,255,0.22)');
+  } else {
+    root.style.removeProperty('--bg');
+    root.style.removeProperty('--surface');
+    root.style.removeProperty('--surface-2');
+    root.style.removeProperty('--text');
+    root.style.removeProperty('--muted');
+    root.style.removeProperty('--border');
+    if (document.body) {
+      document.body.style.backgroundColor = '';
+      document.body.style.backgroundImage = '';
+    }
+  }
+  if (surfaceCol && /^#[0-9a-f]{6}$/i.test(surfaceCol)) {
+    const n = parseInt(surfaceCol.slice(1), 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    root.style.setProperty('--surface', mode === 'glass' ? `rgba(${r},${g},${b},0.28)` : surfaceCol);
+  }
+  if (textCol && /^#[0-9a-f]{6}$/i.test(textCol)) {
+    root.style.setProperty('--text', textCol);
+    root.style.setProperty('--muted', textCol);
+  }
   const btn = $('#theme-toggle');
-  if (btn) btn.textContent = mode === 'dark' ? '☀ Theme' : '☾ Theme';
+  if (btn) btn.textContent = mode === 'glass' ? '◈ Glass' : (mode === 'dark' ? '☀ Dark' : '☾ Light');
   const sel = $('#appearance-select');
   if (sel) sel.value = choice;
+  const cSel = $('#contrast-select');
+  if (cSel) cSel.value = contrast;
+  const aPick = $('#accent-color-picker');
+  if (aPick) aPick.value = accent || (mode === 'glass' ? '#a3e635' : (mode === 'dark' ? '#ffffff' : '#111111'));
+  const bPick = $('#bg-color-picker');
+  if (bPick) bPick.value = bg || (mode === 'glass' ? '#05080f' : (mode === 'dark' ? '#0a0a0a' : '#f4f4f5'));
+  const tPick = $('#text-color-picker');
+  if (tPick) tPick.value = textCol || (isLightBg ? '#0a0a0a' : '#f8fafc');
+  const sPick = $('#surface-color-picker');
+  if (sPick) sPick.value = surfaceCol || (isLightBg ? '#ffffff' : '#141414');
 }
 
 applyTheme();
@@ -662,7 +741,8 @@ function renderServers() {
       $('#server-detail').hidden = true;
       stopConsolePoll();
     } else if (detailTab === 'overview') {
-      renderDetail();
+      const sCur = fleet.find(i => i.id === selected);
+      if (sCur) updateOverviewInPlace(sCur);
     }
   }
 }
@@ -679,12 +759,13 @@ async function renderDetail() {
   panel.innerHTML = `
     <div class="row-between">
       <div>
-        <div class="hint">Server ID: <code>${esc(s.id)}</code> · ${esc(s.state)} · ${esc(s.container_status)}</div>
+        <div class="hint" id="detail-status-line">Server ID: <code>${esc(s.id)}</code> · ${esc(s.state)} · ${esc(s.container_status)}</div>
         <h2>${esc(s.spec.name)}</h2>
       </div>
       <div class="row-gap">
         <button type="button" class="btn sm srv-act" data-act="start">Start</button>
-        <button type="button" class="btn sm srv-act" data-act="stop" title="Stops game only; SFTP stays running">Stop (game)</button>
+        <button type="button" class="btn sm srv-act" data-act="stop" title="Stops game gracefully; SFTP stays running">Stop (game)</button>
+        <button type="button" class="btn sm danger srv-act" data-act="kill" title="Force kills game container immediately">Force stop</button>
         <button type="button" class="btn sm srv-act" data-act="restart">Restart</button>
         <button type="button" class="btn sm srv-act" data-act="backup">Backup</button>
         ${s.state.startsWith('error') ? '<button type="button" class="btn sm primary srv-act" data-act="retry">Retry</button>' : ''}
@@ -705,6 +786,8 @@ async function renderDetail() {
         await api(`/servers/${s.id}/actions/${btn.dataset.act}`, { method: 'POST' });
         notice(`Action queued: ${btn.dataset.act}`);
         await refreshCurrentView();
+        setTimeout(() => { if (authed && route === 'servers') refreshCurrentView(); }, 1500);
+        setTimeout(() => { if (authed && route === 'servers') refreshCurrentView(); }, 3500);
       } catch (err) {
         notice(err.message, true);
         btn.disabled = false;
@@ -732,6 +815,28 @@ async function renderDetail() {
     else if (detailTab === 'settings') await renderTabServerSettings(s, body);
   } catch (err) {
     notice(err.message, true);
+  }
+}
+
+async function updateOverviewInPlace(s) {
+  const statusEl = $('#detail-status-line');
+  if (statusEl) {
+    statusEl.innerHTML = `Server ID: <code>${esc(s.id)}</code> · ${esc(s.state)} · ${esc(s.container_status)}`;
+  }
+  const logEl = $('#overview-logs');
+  if (!logEl) return;
+  try {
+    const out = await api(`/servers/${s.id}/logs?tail=120`);
+    const next = out.logs || 'No logs yet.';
+    if (logEl.textContent !== next) {
+      const atBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
+      logEl.textContent = next;
+      if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+    }
+  } catch {
+    if (logEl.textContent === 'Loading…') {
+      logEl.textContent = 'Logs will appear once the game container starts.';
+    }
   }
 }
 
@@ -981,6 +1086,68 @@ async function renderTabMonitoring(s, body) {
     setHtml('#ch-lat', buildSvgChart({ points: pts, windowSec: win, yFmt: msFmt,
       series: [{ key: 'ping_ms', line: 'chart-line-blue', dot: 'chart-dot-blue' }, { key: 'ticket_ms', line: 'chart-line-green', dot: 'chart-dot-green' }] }));
     setHtml('#ch-lat-foot', `<span>Ticket verify ${fmtMs(tk.redeem_ms)}</span><span>Login + issue ${fmtMs(tk.login_ms)}</span><span>Avg ticket ${fmtMs(tk.avg_ms)}</span><span>RCON RTT ${fmtMs(L.rcon_ms)}</span>`);
+
+    // Attach mouse-following hover tooltip bubble to every chart
+    const tip = $('#chart-tooltip') || (() => {
+      const el = document.createElement('div');
+      el.id = 'chart-tooltip';
+      el.className = 'chart-tooltip';
+      el.hidden = true;
+      document.body.append(el);
+      return el;
+    })();
+    const configs = [
+      ['#ch-cpu', [{ key: 'cpu_pct', label: 'CPU', fmt: v => `${v.toFixed(1)}%` }]],
+      ['#ch-mem', [{ key: 'mem_bytes', label: 'RAM', fmt: fmtBytes }]],
+      ['#ch-disk', [{ key: 'disk_r_bps', label: 'Read', fmt: fmtRate }, { key: 'disk_w_bps', label: 'Write', fmt: fmtRate }]],
+      ['#ch-net', [{ key: 'net_rx_bps', label: 'RX ↓', fmt: fmtRate }, { key: 'net_tx_bps', label: 'TX ↑', fmt: fmtRate }]],
+      ['#ch-tick', [{ key: 'tick_avg_ms', label: 'Avg tick', fmt: fmtMs }, { key: 'tick_p95_ms', label: 'P95 spike', fmt: fmtMs }]],
+      ['#ch-lat', [{ key: 'ping_ms', label: 'Ping / probe', fmt: fmtMs }, { key: 'ticket_ms', label: 'Auth ticket', fmt: fmtMs }]],
+    ];
+    const nowT = pts.length ? pts[pts.length - 1].t : Date.now() / 1000;
+    const t0 = nowT - win;
+    for (const [sel, defs] of configs) {
+      const box = $(sel);
+      if (!box) continue;
+      const svgEl = box.querySelector('svg');
+      if (!svgEl || !pts.length) continue;
+      svgEl.onmousemove = ev => {
+        const rect = svgEl.getBoundingClientRect();
+        const vx = ((ev.clientX - rect.left) / rect.width) * 520;
+        const frac = Math.max(0, Math.min(1, (vx - 56) / (510 - 56)));
+        const targetT = t0 + frac * win;
+        let best = pts[0], bestD = Math.abs(pts[0].t - targetT);
+        for (const p of pts) {
+          const d = Math.abs(p.t - targetT);
+          if (d < bestD) { best = p; bestD = d; }
+        }
+        const lines = [`<strong>${esc(fmtClock(best.t))}</strong>`];
+        for (const d of defs) {
+          const val = best[d.key];
+          lines.push(`${esc(d.label)}: ${val != null ? esc(d.fmt(val)) : '—'}`);
+        }
+        tip.innerHTML = lines.join('<br>');
+        tip.hidden = false;
+        const offsetX = ev.clientX + 16 + tip.offsetWidth > window.innerWidth ? -tip.offsetWidth - 14 : 14;
+        tip.style.left = `${ev.clientX + offsetX}px`;
+        tip.style.top = `${Math.max(8, ev.clientY - 12)}px`;
+        let ch = svgEl.querySelector('.chart-crosshair');
+        if (!ch) {
+          ch = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+          ch.setAttribute('class', 'chart-crosshair');
+          ch.setAttribute('y1', '12');
+          ch.setAttribute('y2', '140');
+          svgEl.appendChild(ch);
+        }
+        const cx = (56 + Math.max(0, Math.min(1, (best.t - t0) / win)) * (510 - 56)).toFixed(1);
+        ch.setAttribute('x1', cx);
+        ch.setAttribute('x2', cx);
+      };
+      svgEl.onmouseleave = () => {
+        tip.hidden = true;
+        svgEl.querySelector('.chart-crosshair')?.remove();
+      };
+    }
   }
 
   await pull();
@@ -2163,6 +2330,11 @@ async function renderSettingsPage() {
   const [st, slots] = await Promise.all([api('/settings'), api('/storage/slots')]);
   settingsCache = st;
   const themeChoice = localStorage.getItem('mp-theme') || 'system';
+  const contrastChoice = localStorage.getItem('mp-contrast') || 'standard';
+  const accentChoice = localStorage.getItem('mp-accent') || '';
+  const bgChoice = localStorage.getItem('mp-bg') || '';
+  const textChoice = localStorage.getItem('mp-text') || '';
+  const surfaceChoice = localStorage.getItem('mp-surface') || '';
 
   $('#page-settings').innerHTML = `
     <div class="grid-2">
@@ -2225,8 +2397,46 @@ async function renderSettingsPage() {
             <option value="system" ${themeChoice === 'system' ? 'selected' : ''}>System default</option>
             <option value="light" ${themeChoice === 'light' ? 'selected' : ''}>Light</option>
             <option value="dark" ${themeChoice === 'dark' ? 'selected' : ''}>Dark</option>
+            <option value="glass" ${themeChoice === 'glass' ? 'selected' : ''}>Liquid Glass</option>
           </select>
         </label>
+        <label>Contrast
+          <select id="contrast-select">
+            <option value="standard" ${contrastChoice === 'standard' ? 'selected' : ''}>Standard</option>
+            <option value="high" ${contrastChoice === 'high' ? 'selected' : ''}>High contrast</option>
+          </select>
+        </label>
+        <div class="stack">
+          <span class="hint">Main accent color</span>
+          <div class="accent-row">
+            <input type="color" id="accent-color-picker" value="${esc(accentChoice || '#a3e635')}" aria-label="Main accent color">
+            <button type="button" class="btn sm" id="accent-reset">Reset default</button>
+          </div>
+        </div>
+        <div class="stack">
+          <span class="hint">Background color</span>
+          <div class="accent-row">
+            <input type="color" id="bg-color-picker" value="${esc(bgChoice || '#05080f')}" aria-label="Background color">
+            <button type="button" class="btn sm" id="bg-reset">Reset default</button>
+          </div>
+        </div>
+        <div class="stack">
+          <span class="hint">Text color</span>
+          <div class="accent-row">
+            <input type="color" id="text-color-picker" value="${esc(textChoice || '#f8fafc')}" aria-label="Text color">
+            <button type="button" class="btn sm" id="text-reset">Reset default</button>
+          </div>
+        </div>
+        <div class="stack">
+          <span class="hint">Card / glass surface tint</span>
+          <div class="accent-row">
+            <input type="color" id="surface-color-picker" value="${esc(surfaceChoice || '#141414')}" aria-label="Card surface tint">
+            <button type="button" class="btn sm" id="surface-reset">Reset default</button>
+          </div>
+        </div>
+        <div>
+          <button type="button" class="btn sm" id="theme-reset-all">Reset all theme colors</button>
+        </div>
       </section>
 
       <section class="card stack full">
@@ -2255,6 +2465,46 @@ async function renderSettingsPage() {
 
   $('#appearance-select').onchange = e => {
     localStorage.setItem('mp-theme', e.target.value);
+    applyTheme();
+  };
+  $('#contrast-select').onchange = e => {
+    localStorage.setItem('mp-contrast', e.target.value);
+    applyTheme();
+  };
+  $('#accent-color-picker').oninput = e => {
+    localStorage.setItem('mp-accent', e.target.value);
+    applyTheme();
+  };
+  $('#accent-reset').onclick = () => {
+    localStorage.removeItem('mp-accent');
+    applyTheme();
+  };
+  $('#bg-color-picker').oninput = e => {
+    localStorage.setItem('mp-bg', e.target.value);
+    applyTheme();
+  };
+  $('#bg-reset').onclick = () => {
+    localStorage.removeItem('mp-bg');
+    applyTheme();
+  };
+  $('#text-color-picker').oninput = e => {
+    localStorage.setItem('mp-text', e.target.value);
+    applyTheme();
+  };
+  $('#text-reset').onclick = () => {
+    localStorage.removeItem('mp-text');
+    applyTheme();
+  };
+  $('#surface-color-picker').oninput = e => {
+    localStorage.setItem('mp-surface', e.target.value);
+    applyTheme();
+  };
+  $('#surface-reset').onclick = () => {
+    localStorage.removeItem('mp-surface');
+    applyTheme();
+  };
+  $('#theme-reset-all').onclick = () => {
+    ['mp-accent', 'mp-bg', 'mp-text', 'mp-surface'].forEach(k => localStorage.removeItem(k));
     applyTheme();
   };
 
@@ -2362,7 +2612,8 @@ async function renderSettingsPage() {
 // Wire top-bar, nav, dialogs, and forms
 $('#theme-toggle').onclick = () => {
   const current = document.documentElement.getAttribute('data-theme') || 'light';
-  localStorage.setItem('mp-theme', current === 'dark' ? 'light' : 'dark');
+  const next = current === 'light' ? 'dark' : (current === 'dark' ? 'glass' : 'light');
+  localStorage.setItem('mp-theme', next);
   applyTheme();
 };
 
@@ -2378,14 +2629,52 @@ $('#pill-signout').onclick = async () => {
 $('#login-form').onsubmit = async e => {
   e.preventDefault();
   const btn = e.submitter;
+  const errBox = $('#login-error');
+  const setLoginErr = msg => {
+    if (errBox) {
+      errBox.textContent = msg || '';
+      errBox.hidden = !msg;
+    } else {
+      notice(msg, true);
+    }
+  };
   btn.disabled = true;
+  setLoginErr('');
   try {
-    await api('/session', { method: 'POST', body: { password: new FormData(e.target).get('password') } });
+    const res = await fetch('/api/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: new FormData(e.target).get('password') }),
+    });
+    let body = {};
+    try { body = await res.json(); } catch {}
+    if (!res.ok) {
+      if (res.status === 401) {
+        setLoginErr('Invalid administrator password.');
+      } else if (res.status === 403) {
+        setLoginErr(body.detail || 'Blocked by Origin check. Open MinePanel via its configured PANEL_PUBLIC_URL.');
+      } else if (res.status === 429) {
+        setLoginErr('Too many login attempts. Wait a minute and try again.');
+      } else {
+        setLoginErr(body.detail || `Sign-in failed (HTTP ${res.status}).`);
+      }
+      return;
+    }
+    // Verify the session cookie actually stuck (common issue: COOKIE_SECURE=true over plain http://)
+    const check = await fetch('/api/servers');
+    if (check.status === 401) {
+      setLoginErr(
+        location.protocol === 'http:'
+          ? 'Password accepted, but the browser did not store the session cookie over HTTP. Set COOKIE_SECURE=false in .env or open the HTTPS URL.'
+          : 'Password accepted, but the session cookie was rejected. Check your browser cookie settings and panel URL.'
+      );
+      return;
+    }
     e.target.reset();
     notice('');
     await refreshCurrentView();
   } catch (err) {
-    notice(err.message, true);
+    setLoginErr(err.message || 'Network error while signing in.');
   } finally {
     btn.disabled = false;
   }

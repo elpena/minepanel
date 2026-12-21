@@ -22,11 +22,14 @@ function applyTheme() {
   const contrast = localStorage.getItem('mp-contrast') || 'standard';
   const accent = localStorage.getItem('mp-accent') || '';
   const bg = localStorage.getItem('mp-bg') || '';
+  const bgImg = localStorage.getItem('mp-bg-img') || '';
   const textCol = localStorage.getItem('mp-text') || '';
   const surfaceCol = localStorage.getItem('mp-surface') || '';
+  const glassAlpha = localStorage.getItem('mp-glass-alpha') || '14';
   const root = document.documentElement;
   root.setAttribute('data-theme', mode);
   root.setAttribute('data-contrast', contrast);
+  root.style.setProperty('--glass-alpha', (Number(glassAlpha) / 100).toFixed(2));
   if (accent && /^#[0-9a-f]{6}$/i.test(accent)) {
     root.style.setProperty('--primary-bg', accent);
     root.style.setProperty('--primary-fg', contrastTextFor(accent));
@@ -74,11 +77,20 @@ function applyTheme() {
   if (surfaceCol && /^#[0-9a-f]{6}$/i.test(surfaceCol)) {
     const n = parseInt(surfaceCol.slice(1), 16);
     const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-    root.style.setProperty('--surface', mode === 'glass' ? `rgba(${r},${g},${b},0.28)` : surfaceCol);
+    root.style.setProperty('--glass-rgb', `${r}, ${g}, ${b}`);
+    root.style.setProperty('--surface', mode === 'glass' ? `rgba(${r}, ${g}, ${b}, var(--glass-alpha))` : surfaceCol);
+  } else {
+    root.style.removeProperty('--glass-rgb');
   }
   if (textCol && /^#[0-9a-f]{6}$/i.test(textCol)) {
     root.style.setProperty('--text', textCol);
     root.style.setProperty('--muted', textCol);
+  }
+  if (bgImg && document.body) {
+    document.body.style.backgroundImage = `url("${bgImg}")`;
+    document.body.style.backgroundSize = 'cover';
+    document.body.style.backgroundPosition = 'center';
+    document.body.style.backgroundAttachment = 'fixed';
   }
   const btn = $('#theme-toggle');
   if (btn) btn.textContent = mode === 'glass' ? '◈ Glass' : (mode === 'dark' ? '☀ Dark' : '☾ Light');
@@ -94,6 +106,10 @@ function applyTheme() {
   if (tPick) tPick.value = textCol || (isLightBg ? '#0a0a0a' : '#f8fafc');
   const sPick = $('#surface-color-picker');
   if (sPick) sPick.value = surfaceCol || (isLightBg ? '#ffffff' : '#141414');
+  const gSlide = $('#glass-opacity-slider');
+  if (gSlide) gSlide.value = glassAlpha;
+  const gVal = $('#glass-opacity-val');
+  if (gVal) gVal.textContent = `${glassAlpha}%`;
 }
 
 applyTheme();
@@ -279,7 +295,7 @@ function playersFrom(container) {
 
 function parseRoute() {
   const h = location.hash.replace(/^#\/?/, '').trim();
-  if (['servers', 'downloads', 'diagnostics', 'settings'].includes(h)) return h;
+  if (['servers', 'downloads', 'diagnostics', 'settings', 'connection', 'appearance'].includes(h)) return h;
   return 'servers';
 }
 
@@ -287,16 +303,26 @@ function setRoute(nextRoute) {
   route = nextRoute;
   if (location.hash !== `#/${route}`) location.hash = `#/${route}`;
   $$('.nav-item[data-route]').forEach(btn => btn.classList.toggle('active', btn.dataset.route === route));
+  $$('.nav-menu-item[data-route]').forEach(btn => btn.classList.toggle('active', btn.dataset.route === route));
+  const settingsBtn = $('#nav-settings-btn');
+  if (settingsBtn) settingsBtn.classList.toggle('active', ['settings', 'connection', 'appearance'].includes(route));
+  const sm = $('#settings-menu');
+  if (sm) sm.hidden = true;
+  if (settingsBtn) settingsBtn.setAttribute('aria-expanded', 'false');
   $('#page-servers').hidden = route !== 'servers';
   $('#page-downloads').hidden = route !== 'downloads';
   $('#page-diagnostics').hidden = route !== 'diagnostics';
   $('#page-settings').hidden = route !== 'settings';
+  $('#page-connection').hidden = route !== 'connection';
+  $('#page-appearance').hidden = route !== 'appearance';
 
   const titles = {
     servers: ['Servers', 'Provision and manage isolated Minecraft Java containers.'],
     downloads: ['Mod library', 'Upload reusable mods & plugins, manage compatibility, and view built-in login adapters.'],
     diagnostics: ['Diagnostics', 'Docker health, managed containers, storage, and edge gateway logs.'],
     settings: ['Settings & Access', 'Administrator security, global network policy, backup defaults, and fixed volumes.'],
+    connection: ['Connection info', 'Public URLs, game host, version, upload cap, and password source.'],
+    appearance: ['Theme & Appearance', 'Customize theme mode, contrast, colors, Liquid Glass opacity, and background image.'],
   };
   const [title, sub] = titles[route];
   $('#page-title').textContent = title;
@@ -667,6 +693,10 @@ async function refreshCurrentView() {
       await renderDiagnosticsPage(diagRes);
     } else if (route === 'settings') {
       await renderSettingsPage();
+    } else if (route === 'connection') {
+      await renderConnectionPage();
+    } else if (route === 'appearance') {
+      renderAppearancePage();
     }
   } catch (err) {
     if (err.message !== 'Sign in required') notice(err.message, true);
@@ -840,9 +870,23 @@ async function updateOverviewInPlace(s) {
   }
 }
 
+function describePort(target, protocol) {
+  const p = Number(target);
+  const proto = String(protocol || 'tcp').toLowerCase();
+  if (p === 25565 && proto === 'tcp') return 'Minecraft Java — main game traffic';
+  if (p === 25565 && proto === 'udp') return 'Minecraft Query — server list / status';
+  if (p === 24454 && proto === 'udp') return 'Simple Voice Chat — proximity voice';
+  if (p >= 19132 && p <= 19135 && proto === 'udp') return 'Bedrock / GeyserMC — crossplay';
+  if (p === 25575 && proto === 'tcp') return 'RCON — remote console';
+  if (p === 8100 && proto === 'tcp') return 'BlueMap — web map';
+  if (p === 8123 && proto === 'tcp') return 'Dynmap — web map';
+  if (p >= 2022 && p <= 2031 && proto === 'tcp') return 'SFTP — file transfer';
+  return 'Custom / mod port';
+}
+
 async function renderTabOverview(s, body) {
   const sftpDesc = (s.spec.sftp_key || s.spec.has_sftp_password)
-    ? `minecraft · port ${s.spec.sftp_port} (${s.spec.sftp_key ? 'SSH key' : ''}${s.spec.sftp_key && s.spec.has_sftp_password ? ' + ' : ''}${s.spec.has_sftp_password ? 'password' : ''})`
+    ? `${s.spec.sftp_user || 'minecraft'} · port ${s.spec.sftp_port} (${s.spec.sftp_key ? 'SSH key' : ''}${s.spec.sftp_key && s.spec.has_sftp_password ? ' + ' : ''}${s.spec.has_sftp_password ? 'password' : ''})`
     : 'Not configured';
   const packJars = s.join?.modpack_jars || [];
   const inst = s.join?.installer;
@@ -870,7 +914,9 @@ async function renderTabOverview(s, body) {
       <div class="kv-box"><small>Client authentication</small><strong>${s.spec.require_mod ? 'Whitelist + MinePanel mod' : 'Mojang online + whitelist'}</strong></div>
       <div class="kv-box"><small>Player modpack &amp; client JARs</small><div>${modpackSection}</div></div>
       <div class="kv-box"><small>Network &amp; SFTP</small><strong><code>mp-${esc(s.id)}</code> · ${esc(sftpDesc)}</strong></div>
-      <div class="kv-box"><small>Published ports</small><strong>${esc(s.spec.ports.map(p => `${p.host}->${p.target}/${p.protocol}`).join(', '))}</strong></div>
+      <div class="kv-box"><small>Published ports</small><div class="stack">${s.spec.ports.map(p =>
+        `<div><strong><code>${esc(p.host)}→${esc(p.target)}/${esc(p.protocol)}</code></strong> <span class="hint">${esc(describePort(p.target, p.protocol))}</span></div>`
+      ).join('')}</div></div>
       <div class="kv-box"><small>Storage</small><strong>${s.spec.storage === 'fixed' ? `Fixed (${esc(s.spec.fixed_slot)}, ${esc(s.spec.storage_gb)} GiB)` : 'Dynamic'}</strong></div>
     </div>
     <h3>Recent logs</h3>
@@ -1251,7 +1297,10 @@ async function renderTabConsole(s, body) {
     <div class="stack">
       <pre class="log-box" id="console-logs">Loading console…</pre>
       <form id="console-form" class="row-gap">
-        <input id="console-cmd" placeholder="Enter server command (e.g. list, whitelist list, say hello)" maxlength="512" required>
+        <div class="cmd-input-wrap">
+          <div id="console-ac" class="cmd-ac" hidden></div>
+          <input id="console-cmd" placeholder="Enter server command (e.g. list, whitelist list, say hello)" maxlength="512" autocomplete="off" required>
+        </div>
         <button class="btn primary" type="submit">Send</button>
       </form>
       <pre class="log-box hidden" id="console-reply"></pre>
@@ -1291,6 +1340,95 @@ async function renderTabConsole(s, body) {
   };
 
   await pullLogs();
+  let allCommands = [];
+  let allPlayers = [];
+  let onlineSet = new Set();
+  let acMatches = [];
+  let acIdx = -1;
+  const cmdInput = $('#console-cmd');
+  const acBox = $('#console-ac');
+
+  function hideAc() {
+    if (acBox) acBox.hidden = true;
+    acIdx = -1;
+  }
+
+  function applyAc(val, isArg = false) {
+    if (!cmdInput) return;
+    if (isArg) {
+      const idx = cmdInput.value.lastIndexOf(' ');
+      cmdInput.value = (idx >= 0 ? cmdInput.value.slice(0, idx + 1) : '') + val;
+    } else {
+      cmdInput.value = val;
+    }
+    hideAc();
+    cmdInput.focus();
+  }
+
+  function renderAc(q) {
+    if (!acBox) return;
+    const raw = q || '';
+    const hasSpace = raw.includes(' ');
+    if (hasSpace) {
+      const lastToken = raw.slice(raw.lastIndexOf(' ') + 1).toLowerCase();
+      const sorted = [...allPlayers].sort((a, b) => (onlineSet.has(b) ? 1 : 0) - (onlineSet.has(a) ? 1 : 0) || a.localeCompare(b));
+      const matches = sorted.filter(p => !lastToken || p.toLowerCase().includes(lastToken)).slice(0, 12);
+      acMatches = matches.map(p => ({ value: p, label: onlineSet.has(p) ? `${p}  (online)` : p, isArg: true }));
+      if (!acMatches.length) { hideAc(); return; }
+    } else {
+      const term = raw.trim().toLowerCase();
+      if (!term) { hideAc(); return; }
+      const starts = allCommands.filter(c => c.toLowerCase().startsWith(term));
+      const contains = allCommands.filter(c => !c.toLowerCase().startsWith(term) && c.toLowerCase().includes(term));
+      const list = [...starts, ...contains].slice(0, 12);
+      if (!list.length || (list.length === 1 && list[0].toLowerCase() === term)) { hideAc(); return; }
+      acMatches = list.map(c => ({ value: c, label: c, isArg: false }));
+    }
+    acIdx = 0;
+    acBox.innerHTML = acMatches.map((m, i) =>
+      `<button type="button" class="cmd-ac-item ${i === 0 ? 'active' : ''}" data-val="${esc(m.value)}" data-arg="${m.isArg ? '1' : '0'}">${esc(m.label)}</button>`
+    ).join('');
+    acBox.hidden = false;
+    acBox.querySelectorAll('.cmd-ac-item').forEach(btn => {
+      btn.onmousedown = ev => { ev.preventDefault(); applyAc(btn.dataset.val, btn.dataset.arg === '1'); };
+    });
+  }
+
+  function updateAcHighlight() {
+    if (!acBox) return;
+    acBox.querySelectorAll('.cmd-ac-item').forEach((btn, i) => {
+      btn.classList.toggle('active', i === acIdx);
+      if (i === acIdx) btn.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  if (cmdInput) {
+    cmdInput.oninput = () => renderAc(cmdInput.value);
+    cmdInput.onblur = () => setTimeout(hideAc, 120);
+    cmdInput.onkeydown = ev => {
+      if (acBox.hidden || !acMatches.length) return;
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        acIdx = (acIdx + 1) % acMatches.length;
+        updateAcHighlight();
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        acIdx = (acIdx - 1 + acMatches.length) % acMatches.length;
+        updateAcHighlight();
+      } else if (ev.key === 'Tab') {
+        ev.preventDefault();
+        if (acIdx >= 0 && acMatches[acIdx]) applyAc(acMatches[acIdx].value, acMatches[acIdx].isArg);
+      } else if (ev.key === 'Escape') {
+        hideAc();
+      }
+    };
+  }
+
+  api(`/servers/${s.id}/commands`).then(res => {
+    if (Array.isArray(res.commands)) allCommands = res.commands;
+    if (Array.isArray(res.players)) allPlayers = res.players;
+    if (Array.isArray(res.online)) onlineSet = new Set(res.online);
+  }).catch(() => {});
   consoleTimer = setInterval(pullLogs, 5000);
 }
 
@@ -1794,6 +1932,7 @@ async function renderTabServerSettings(s, body) {
           <input id="sp-ever" value="${esc(s.spec.engine_version || '')}" placeholder="${esc(bMeta.placeholder)}" ${bMeta.disabled ? 'disabled' : ''}>
           <small class="hint-inline" id="sp-ever-hint">${esc(bMeta.hint)}</small>
         </label>
+        <label>SFTP username<input id="sp-sftp-user" value="${esc(s.spec.sftp_user || 'minecraft')}" pattern="[a-z][a-z0-9_-]{2,31}" maxlength="32"></label>
         <label>SFTP port<input id="sp-sftp-port" type="number" value="${esc(s.spec.sftp_port)}" min="1024" max="65535" required></label>
         <label>Backup interval (hours, 0=off)<input id="sp-bint" type="number" value="${esc(bcfg.interval_hours)}" min="0" max="720" required></label>
         <label>Keep newest backups<input id="sp-bkeep" type="number" value="${esc(bcfg.keep)}" min="1" max="100" required></label>
@@ -1853,6 +1992,7 @@ async function renderTabServerSettings(s, body) {
       java: Number($('#sp-java').value),
       version: $('#sp-ver').value.trim(),
       engine_version: $('#sp-ever').value.trim(),
+      sftp_user: ($('#sp-sftp-user').value || 'minecraft').trim(),
       sftp_port: Number($('#sp-sftp-port').value),
       sftp_key: $('#sp-sftp-key').value.trim(),
       ports: portsFrom(pWrap),
@@ -2335,6 +2475,7 @@ async function renderSettingsPage() {
   const bgChoice = localStorage.getItem('mp-bg') || '';
   const textChoice = localStorage.getItem('mp-text') || '';
   const surfaceChoice = localStorage.getItem('mp-surface') || '';
+  const glassAlphaChoice = localStorage.getItem('mp-glass-alpha') || '14';
 
   $('#page-settings').innerHTML = `
     <div class="grid-2">
@@ -2384,61 +2525,6 @@ async function renderSettingsPage() {
         </form>
       </section>
 
-      <section class="card stack">
-        <h2>Connection info &amp; Appearance</h2>
-        <div class="kv-grid">
-          <div class="kv-box"><small>Public HTTPS URL</small><strong><code>${esc(st.public_url)}</code></strong></div>
-          <div class="kv-box"><small>Public game host</small><strong><code>${esc(st.public_game_host)}</code></strong></div>
-          <div class="kv-box"><small>Version &amp; upload cap</small><strong>v${esc(st.version)} · ${esc(st.upload_max_mb)} MiB</strong></div>
-          <div class="kv-box"><small>Password source</small><strong>${esc(st.admin_password_source)}</strong></div>
-        </div>
-        <label>Theme appearance
-          <select id="appearance-select">
-            <option value="system" ${themeChoice === 'system' ? 'selected' : ''}>System default</option>
-            <option value="light" ${themeChoice === 'light' ? 'selected' : ''}>Light</option>
-            <option value="dark" ${themeChoice === 'dark' ? 'selected' : ''}>Dark</option>
-            <option value="glass" ${themeChoice === 'glass' ? 'selected' : ''}>Liquid Glass</option>
-          </select>
-        </label>
-        <label>Contrast
-          <select id="contrast-select">
-            <option value="standard" ${contrastChoice === 'standard' ? 'selected' : ''}>Standard</option>
-            <option value="high" ${contrastChoice === 'high' ? 'selected' : ''}>High contrast</option>
-          </select>
-        </label>
-        <div class="stack">
-          <span class="hint">Main accent color</span>
-          <div class="accent-row">
-            <input type="color" id="accent-color-picker" value="${esc(accentChoice || '#a3e635')}" aria-label="Main accent color">
-            <button type="button" class="btn sm" id="accent-reset">Reset default</button>
-          </div>
-        </div>
-        <div class="stack">
-          <span class="hint">Background color</span>
-          <div class="accent-row">
-            <input type="color" id="bg-color-picker" value="${esc(bgChoice || '#05080f')}" aria-label="Background color">
-            <button type="button" class="btn sm" id="bg-reset">Reset default</button>
-          </div>
-        </div>
-        <div class="stack">
-          <span class="hint">Text color</span>
-          <div class="accent-row">
-            <input type="color" id="text-color-picker" value="${esc(textChoice || '#f8fafc')}" aria-label="Text color">
-            <button type="button" class="btn sm" id="text-reset">Reset default</button>
-          </div>
-        </div>
-        <div class="stack">
-          <span class="hint">Card / glass surface tint</span>
-          <div class="accent-row">
-            <input type="color" id="surface-color-picker" value="${esc(surfaceChoice || '#141414')}" aria-label="Card surface tint">
-            <button type="button" class="btn sm" id="surface-reset">Reset default</button>
-          </div>
-        </div>
-        <div>
-          <button type="button" class="btn sm" id="theme-reset-all">Reset all theme colors</button>
-        </div>
-      </section>
-
       <section class="card stack full">
         <h2>Fixed storage slots</h2>
         <p class="hint">Pre-allocated ext4 loopback volumes enforced at the Linux filesystem level.</p>
@@ -2462,51 +2548,6 @@ async function renderSettingsPage() {
       </section>
     </div>
   `;
-
-  $('#appearance-select').onchange = e => {
-    localStorage.setItem('mp-theme', e.target.value);
-    applyTheme();
-  };
-  $('#contrast-select').onchange = e => {
-    localStorage.setItem('mp-contrast', e.target.value);
-    applyTheme();
-  };
-  $('#accent-color-picker').oninput = e => {
-    localStorage.setItem('mp-accent', e.target.value);
-    applyTheme();
-  };
-  $('#accent-reset').onclick = () => {
-    localStorage.removeItem('mp-accent');
-    applyTheme();
-  };
-  $('#bg-color-picker').oninput = e => {
-    localStorage.setItem('mp-bg', e.target.value);
-    applyTheme();
-  };
-  $('#bg-reset').onclick = () => {
-    localStorage.removeItem('mp-bg');
-    applyTheme();
-  };
-  $('#text-color-picker').oninput = e => {
-    localStorage.setItem('mp-text', e.target.value);
-    applyTheme();
-  };
-  $('#text-reset').onclick = () => {
-    localStorage.removeItem('mp-text');
-    applyTheme();
-  };
-  $('#surface-color-picker').oninput = e => {
-    localStorage.setItem('mp-surface', e.target.value);
-    applyTheme();
-  };
-  $('#surface-reset').onclick = () => {
-    localStorage.removeItem('mp-surface');
-    applyTheme();
-  };
-  $('#theme-reset-all').onclick = () => {
-    ['mp-accent', 'mp-bg', 'mp-text', 'mp-surface'].forEach(k => localStorage.removeItem(k));
-    applyTheme();
-  };
 
   $('#pw-form').onsubmit = async e => {
     e.preventDefault();
@@ -2607,6 +2648,192 @@ async function renderSettingsPage() {
       }
     };
   });
+}
+
+// Liquid Glass mouse-proximity edge sheen / refraction effect (single active element, no inheritance bleed)
+let _lastGlassEl = null;
+document.addEventListener('pointermove', ev => {
+  if (document.documentElement.getAttribute('data-theme') !== 'glass') return;
+  const el = ev.target?.closest?.('.card, .server-card, .stat-card, .chart-card, .monitor-kpi, .kv-box');
+  if (_lastGlassEl && _lastGlassEl !== el) {
+    _lastGlassEl.classList.remove('glass-lit');
+    _lastGlassEl.style.removeProperty('--mx');
+    _lastGlassEl.style.removeProperty('--my');
+    _lastGlassEl = null;
+  }
+  if (!el) return;
+  const r = el.getBoundingClientRect();
+  el.style.setProperty('--mx', `${(ev.clientX - r.left).toFixed(0)}px`);
+  el.style.setProperty('--my', `${(ev.clientY - r.top).toFixed(0)}px`);
+  el.classList.add('glass-lit');
+  _lastGlassEl = el;
+}, { passive: true });
+document.addEventListener('pointerleave', () => {
+  if (_lastGlassEl) {
+    _lastGlassEl.classList.remove('glass-lit');
+    _lastGlassEl.style.removeProperty('--mx');
+    _lastGlassEl.style.removeProperty('--my');
+    _lastGlassEl = null;
+  }
+});
+
+// Settings cascade dropdown menu wiring
+const _settingsBtn = $('#nav-settings-btn');
+const _settingsMenu = $('#settings-menu');
+if (_settingsBtn && _settingsMenu) {
+  _settingsBtn.onclick = ev => {
+    ev.stopPropagation();
+    const open = _settingsMenu.hidden;
+    _settingsMenu.hidden = !open;
+    _settingsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+  document.addEventListener('click', ev => {
+    if (!_settingsMenu.hidden && !ev.target.closest?.('#settings-dropdown')) {
+      _settingsMenu.hidden = true;
+      _settingsBtn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  $$('.nav-menu-item[data-route]').forEach(btn => {
+    btn.onclick = () => {
+      setRoute(btn.dataset.route);
+      refreshCurrentView();
+    };
+  });
+}
+
+async function renderConnectionPage() {
+  const st = await api('/settings');
+  settingsCache = st;
+  $('#page-connection').innerHTML = `
+    <section class="card stack">
+      <h2>Connection info</h2>
+      <div class="kv-grid">
+        <div class="kv-box"><small>Public HTTPS URL</small><strong><code>${esc(st.public_url)}</code></strong></div>
+        <div class="kv-box"><small>Public game host</small><strong><code>${esc(st.public_game_host)}</code></strong></div>
+        <div class="kv-box"><small>Version &amp; upload cap</small><strong>v${esc(st.version)} · ${esc(st.upload_max_mb)} MiB</strong></div>
+        <div class="kv-box"><small>Password source</small><strong>${esc(st.admin_password_source)}</strong></div>
+      </div>
+    </section>
+  `;
+}
+
+function renderAppearancePage() {
+  const themeChoice = localStorage.getItem('mp-theme') || 'system';
+  const contrastChoice = localStorage.getItem('mp-contrast') || 'standard';
+  const accentChoice = localStorage.getItem('mp-accent') || '';
+  const bgChoice = localStorage.getItem('mp-bg') || '';
+  const textChoice = localStorage.getItem('mp-text') || '';
+  const surfaceChoice = localStorage.getItem('mp-surface') || '';
+  const glassAlphaChoice = localStorage.getItem('mp-glass-alpha') || '14';
+  $('#page-appearance').innerHTML = `
+    <section class="card stack">
+      <h2>Theme &amp; Appearance</h2>
+      <div class="grid-2">
+        <label>Theme appearance
+          <select id="appearance-select">
+            <option value="system" ${themeChoice === 'system' ? 'selected' : ''}>System default</option>
+            <option value="light" ${themeChoice === 'light' ? 'selected' : ''}>Light</option>
+            <option value="dark" ${themeChoice === 'dark' ? 'selected' : ''}>Dark</option>
+            <option value="glass" ${themeChoice === 'glass' ? 'selected' : ''}>Liquid Glass</option>
+          </select>
+        </label>
+        <label>Contrast
+          <select id="contrast-select">
+            <option value="standard" ${contrastChoice === 'standard' ? 'selected' : ''}>Standard</option>
+            <option value="high" ${contrastChoice === 'high' ? 'selected' : ''}>High contrast</option>
+          </select>
+        </label>
+        <div class="stack">
+          <span class="hint">Main accent color</span>
+          <div class="accent-row">
+            <input type="color" id="accent-color-picker" value="${esc(accentChoice || '#a3e635')}" aria-label="Main accent color">
+            <button type="button" class="btn sm" id="accent-reset">Reset default</button>
+          </div>
+        </div>
+        <div class="stack">
+          <span class="hint">Background color</span>
+          <div class="accent-row">
+            <input type="color" id="bg-color-picker" value="${esc(bgChoice || '#05080f')}" aria-label="Background color">
+            <button type="button" class="btn sm" id="bg-reset">Reset default</button>
+          </div>
+        </div>
+        <div class="stack">
+          <span class="hint">Text color</span>
+          <div class="accent-row">
+            <input type="color" id="text-color-picker" value="${esc(textChoice || '#f8fafc')}" aria-label="Text color">
+            <button type="button" class="btn sm" id="text-reset">Reset default</button>
+          </div>
+        </div>
+        <div class="stack">
+          <span class="hint">Card / glass surface tint</span>
+          <div class="accent-row">
+            <input type="color" id="surface-color-picker" value="${esc(surfaceChoice || '#141414')}" aria-label="Card surface tint">
+            <button type="button" class="btn sm" id="surface-reset">Reset default</button>
+          </div>
+        </div>
+        <div class="stack full">
+          <span class="hint">Liquid Glass opacity (<strong id="glass-opacity-val">${esc(glassAlphaChoice)}%</strong>)</span>
+          <div class="accent-row">
+            <input type="range" id="glass-opacity-slider" min="4" max="85" value="${esc(glassAlphaChoice)}" aria-label="Liquid Glass opacity">
+          </div>
+        </div>
+        <div class="stack full">
+          <span class="hint">Background image (PNG, JPG, WEBP — max 15 MiB)</span>
+          <div class="accent-row">
+            <input type="file" id="bg-img-input" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
+            <button type="button" class="btn sm" id="bg-img-remove">Remove image</button>
+          </div>
+        </div>
+      </div>
+      <div>
+        <button type="button" class="btn sm" id="theme-reset-all">Reset all theme colors</button>
+      </div>
+    </section>
+  `;
+  $('#appearance-select').onchange = e => { localStorage.setItem('mp-theme', e.target.value); applyTheme(); };
+  $('#contrast-select').onchange = e => { localStorage.setItem('mp-contrast', e.target.value); applyTheme(); };
+  $('#accent-color-picker').oninput = e => { localStorage.setItem('mp-accent', e.target.value); applyTheme(); };
+  $('#accent-reset').onclick = () => { localStorage.removeItem('mp-accent'); applyTheme(); };
+  $('#bg-color-picker').oninput = e => { localStorage.setItem('mp-bg', e.target.value); applyTheme(); };
+  $('#bg-reset').onclick = () => { localStorage.removeItem('mp-bg'); applyTheme(); };
+  $('#text-color-picker').oninput = e => { localStorage.setItem('mp-text', e.target.value); applyTheme(); };
+  $('#text-reset').onclick = () => { localStorage.removeItem('mp-text'); applyTheme(); };
+  $('#surface-color-picker').oninput = e => { localStorage.setItem('mp-surface', e.target.value); applyTheme(); };
+  $('#surface-reset').onclick = () => { localStorage.removeItem('mp-surface'); applyTheme(); };
+  $('#glass-opacity-slider').oninput = e => { localStorage.setItem('mp-glass-alpha', e.target.value); applyTheme(); };
+  $('#bg-img-input').onchange = async e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    try {
+      const res = await api('/settings/background', { method: 'POST', body: fd });
+      localStorage.setItem('mp-bg-img', res.url);
+      applyTheme();
+      notice('Background image uploaded.');
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+  $('#bg-img-remove').onclick = async () => {
+    try {
+      await api('/settings/background', { method: 'DELETE' });
+      localStorage.removeItem('mp-bg-img');
+      if (document.body) {
+        document.body.style.backgroundImage = '';
+        document.body.style.backgroundSize = '';
+        document.body.style.backgroundPosition = '';
+      }
+      applyTheme();
+      notice('Background image removed.');
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+  $('#theme-reset-all').onclick = () => {
+    ['mp-accent', 'mp-bg', 'mp-text', 'mp-surface', 'mp-glass-alpha'].forEach(k => localStorage.removeItem(k));
+    applyTheme();
+  };
 }
 
 // Wire top-bar, nav, dialogs, and forms
@@ -2786,7 +3013,8 @@ $('#create-form').onsubmit = async e => {
     storage: fd.get('storage'),
     storage_gb: Number(fd.get('storage_gb')),
     fixed_slot: fd.get('fixed_slot') || '',
-    sftp_port: Number(fd.get('sftp_port')),
+    sftp_user: (fd.get('sftp_user') || 'minecraft').trim(),
+    sftp_port: fd.get('sftp_port') ? Number(fd.get('sftp_port')) : null,
     sftp_key: fd.get('sftp_key').trim(),
     sftp_password: fd.get('sftp_password') || '',
     require_mod: fd.get('auth_choice') === 'yes',

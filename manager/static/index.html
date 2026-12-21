@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MinePanel · Server Control</title>
+  <link rel="icon" type="image/png" href="/logo.png">
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
@@ -11,7 +12,7 @@
   <header class="site-header">
     <div class="topbar">
       <a class="brand" href="#/servers">
-        <span class="brand-badge">MP</span>
+        <img class="brand-logo" src="/logo.png" alt="MinePanel">
         <span class="brand-text">
           <span class="brand-title">MinePanel</span>
           <span class="brand-version" id="app-version">v0.2.0</span>
@@ -32,7 +33,14 @@
         <button type="button" class="nav-item" id="nav-create">＋ Create server</button>
         <button type="button" class="nav-item" data-route="downloads">⇩ Mod library</button>
         <button type="button" class="nav-item" data-route="diagnostics">⚕ Diagnostics</button>
-        <button type="button" class="nav-item" data-route="settings">⚙ Settings &amp; Access</button>
+        <div class="nav-dropdown" id="settings-dropdown">
+          <button type="button" class="nav-item" id="nav-settings-btn" aria-haspopup="menu" aria-expanded="false">⚙ Settings &amp; Access ▾</button>
+          <div class="nav-menu" id="settings-menu" role="menu" hidden>
+            <button type="button" class="nav-menu-item" role="menuitem" data-route="settings">⚙ General &amp; Access</button>
+            <button type="button" class="nav-menu-item" role="menuitem" data-route="connection">⇄ Connection info</button>
+            <button type="button" class="nav-menu-item" role="menuitem" data-route="appearance">◈ Theme &amp; Appearance</button>
+          </div>
+        </div>
       </nav>
     </div>
   </header>
@@ -72,6 +80,8 @@
       <div id="page-downloads" hidden></div>
       <div id="page-diagnostics" hidden></div>
       <div id="page-settings" hidden></div>
+      <div id="page-connection" hidden></div>
+      <div id="page-appearance" hidden></div>
     </section>
   </main>
 
@@ -187,8 +197,9 @@
       <div class="grid-2">
         <label>Allowed IPs / CIDRs / ranges<textarea name="allow" placeholder="Empty = inherit global or allow all&#10;10.0.0.0/24&#10;192.168.1.10-192.168.1.50"></textarea></label>
         <label>Blocked IPs / CIDRs / ranges<textarea name="deny" placeholder="Deny takes precedence&#10;203.0.113.7/32"></textarea></label>
-        <label>SFTP host port<input name="sftp_port" type="number" value="2022" min="1024" max="65535" required></label>
-        <label>SFTP password (optional, 8+ chars)<input name="sftp_password" type="password" minlength="8" autocomplete="new-password"></label>
+        <label>SFTP username<input name="sftp_user" value="minecraft" pattern="[a-z][a-z0-9_-]{2,31}" maxlength="32"></label>
+        <label>SFTP host port (blank = auto)<input name="sftp_port" type="number" placeholder="Auto (2022+)" min="1024" max="65535"></label>
+        <label class="full">SFTP password (optional, 8+ chars)<input name="sftp_password" type="password" minlength="8" autocomplete="new-password"></label>
         <label class="full">SFTP OpenSSH public key (optional)<textarea name="sftp_key" placeholder="ssh-ed25519 AAAA…"></textarea></label>
         <label>Auto-backup interval (hours, 0=off)<input name="backup_interval" id="c-backup-interval" type="number" value="0" min="0" max="720" required></label>
         <label>Keep newest backups<input name="backup_keep" id="c-backup-keep" type="number" value="10" min="1" max="100" required></label>

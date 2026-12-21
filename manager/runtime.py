@@ -268,6 +268,7 @@ class Runtime:
             {'listen': p['host'], 'target': p['target'], 'protocol': p['protocol'], 'host': f'mp-{sid}-game'}
             for p in spec['ports']
         ]
+        sftp_user = (spec.get('sftp_user') or 'minecraft').strip()
         sftp_key = spec.get('sftp_key', '')
         sftp_pw_hash = spec.get('sftp_password_hash', '')
         if sftp_key or sftp_pw_hash:
@@ -283,15 +284,15 @@ class Runtime:
                     )
             sftp_image = os.getenv('SFTP_IMAGE', 'atmoz/sftp:alpine')
             self.ensure_image(sftp_image)
-            volumes = {str(data): {'bind': '/home/minecraft/data', 'mode': 'rw'}}
+            volumes = {str(data): {'bind': f'/home/{sftp_user}/data', 'mode': 'rw'}}
             if sftp_key:
                 keys = directory / 'keys'
                 keys.mkdir(exist_ok=True)
                 (keys / 'user.pub').write_text(sftp_key + '\n')
-                volumes[str(keys)] = {'bind': '/home/minecraft/.ssh/keys', 'mode': 'ro'}
+                volumes[str(keys)] = {'bind': f'/home/{sftp_user}/.ssh/keys', 'mode': 'ro'}
             for keyfile in hostkeys.glob('*_key'):
                 volumes[str(keyfile)] = {'bind': '/etc/ssh/' + keyfile.name, 'mode': 'ro'}
-            sftp_cmd = [f'minecraft:{sftp_pw_hash}:e:1000:1000'] if sftp_pw_hash else ['minecraft::1000:1000']
+            sftp_cmd = [f'{sftp_user}:{sftp_pw_hash}:e:1000:1000'] if sftp_pw_hash else [f'{sftp_user}::1000:1000']
             self.client.containers.create(
                 sftp_image,
                 name=f'mp-{sid}-sftp',

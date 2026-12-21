@@ -85,8 +85,10 @@
 /* Liquid Glass theme — ultra-clear curved glass with specular rims */
 [data-theme="glass"] {
   color-scheme: dark;
+  --glass-alpha: 0.14;
+  --glass-rgb: 10, 16, 28;
   --bg: #05080f;
-  --surface: rgba(12, 18, 30, 0.14);
+  --surface: rgba(var(--glass-rgb), var(--glass-alpha));
   --surface-2: rgba(255, 255, 255, 0.025);
   --border: rgba(255, 255, 255, 0.24);
   --text: #f8fafc;
@@ -133,11 +135,30 @@
 [data-theme="glass"] .kv-box,
 [data-theme="glass"] .pill,
 [data-theme="glass"] dialog {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.07) 0%, rgba(10, 16, 28, 0.12) 100%);
+  background:
+    linear-gradient(155deg, rgba(var(--glass-rgb), calc(var(--glass-alpha) * 0.90)) 0%, rgba(var(--glass-rgb), var(--glass-alpha)) 100%);
   border: 1px solid rgba(255, 255, 255, 0.24);
-  backdrop-filter: blur(5px) saturate(140%);
-  -webkit-backdrop-filter: blur(5px) saturate(140%);
+  backdrop-filter: blur(6px) saturate(140%);
+  -webkit-backdrop-filter: blur(6px) saturate(140%);
   box-shadow: var(--shadow);
+}
+
+[data-theme="glass"] .glass-lit {
+  background:
+    radial-gradient(120px circle at var(--mx, -400px) var(--my, -400px), rgba(255, 255, 255, 0.16), transparent 65%),
+    linear-gradient(155deg, rgba(var(--glass-rgb), calc(var(--glass-alpha) * 0.90)) 0%, rgba(var(--glass-rgb), var(--glass-alpha)) 100%);
+}
+
+[data-theme="glass"] .card:hover,
+[data-theme="glass"] .server-card:hover,
+[data-theme="glass"] .stat-card:hover,
+[data-theme="glass"] .chart-card:hover,
+[data-theme="glass"] .monitor-kpi:hover {
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.48),
+    inset 0 0 18px rgba(255, 255, 255, 0.08);
 }
 
 [data-theme="dark"] select option,
@@ -264,6 +285,14 @@ a {
   text-decoration: none;
   color: var(--text);
   flex-shrink: 0;
+}
+
+.brand-logo {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  object-fit: contain;
+  display: block;
 }
 
 .brand-badge {
@@ -418,7 +447,8 @@ button.pill:hover {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  overflow-x: auto;
+  overflow: visible;
+  flex-wrap: wrap;
   scrollbar-width: none;
 }
 
@@ -1189,6 +1219,134 @@ legend {
 
 .hidden, [hidden] {
   display: none !important;
+}
+
+/* Settings cascade dropdown in top nav bar */
+.nav-dropdown {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.nav-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 210px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(12px) saturate(145%);
+  -webkit-backdrop-filter: blur(12px) saturate(145%);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-theme="glass"] .nav-menu {
+  background: rgba(10, 16, 28, 0.90);
+  border-color: rgba(255, 255, 255, 0.26);
+}
+.nav-menu-item {
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.nav-menu-item:hover,
+.nav-menu-item.active {
+  background: var(--primary-bg);
+  color: var(--primary-fg);
+}
+
+/* Collapsible cascade sections in Settings */
+details.settings-group {
+  padding: 0;
+}
+details.settings-group > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 16px 20px;
+  font-size: 16px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+details.settings-group > summary::-webkit-details-marker {
+  display: none;
+}
+details.settings-group > summary::after {
+  content: '▸';
+  font-size: 13px;
+  color: var(--muted);
+  transition: transform 0.18s ease;
+}
+details.settings-group[open] > summary::after {
+  transform: rotate(90deg);
+}
+details.settings-group > .settings-body {
+  padding: 0 20px 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+
+/* Themed console command autocomplete */
+.cmd-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 220px;
+}
+.cmd-input-wrap input {
+  width: 100%;
+}
+.cmd-ac {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 60;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(10px) saturate(145%);
+  -webkit-backdrop-filter: blur(10px) saturate(145%);
+}
+[data-theme="glass"] .cmd-ac {
+  background: linear-gradient(155deg, rgba(15, 23, 42, 0.88) 0%, rgba(8, 12, 24, 0.92) 100%);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.cmd-ac-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  display: block;
+}
+.cmd-ac-item:hover,
+.cmd-ac-item.active {
+  background: var(--primary-bg);
+  color: var(--primary-fg);
 }
 
 /* Smooth transitions & section/page animations */

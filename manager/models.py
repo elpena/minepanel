@@ -113,9 +113,10 @@ class ServerSpec(BaseModel):
     @classmethod
     def valid_lib_mods(cls, v):
         return _dedupe_mod_ids(v)
+    sftp_user: str = Field(default='minecraft', pattern=r'^[a-z][a-z0-9_-]{2,31}$')
     sftp_key: str = Field(default='', max_length=4096)
     sftp_password: str = Field(default='', max_length=256)
-    sftp_port: int = Field(default=2022, ge=1024, le=65535)
+    sftp_port: int | None = Field(default=None, ge=1024, le=65535)
     backup: BackupConfig = Field(default_factory=BackupConfig)
 
     @model_validator(mode='after')
@@ -137,7 +138,7 @@ class ServerSpec(BaseModel):
             raise ValueError('Provide one OpenSSH public key')
         if self.sftp_password and len(self.sftp_password) < 8:
             raise ValueError('SFTP password must be at least 8 characters')
-        if (self.sftp_key or self.sftp_password) and (self.sftp_port, 'tcp') in pairs:
+        if self.sftp_port is not None and (self.sftp_key or self.sftp_password) and (self.sftp_port, 'tcp') in pairs:
             raise ValueError('SFTP port conflicts with game ports')
         non_empty_uuids = [p.uuid for p in self.players if p.uuid]
         if len(set(non_empty_uuids)) != len(non_empty_uuids) or len({p.email for p in self.players}) != len(self.players):
@@ -153,6 +154,7 @@ class ServerUpdate(BaseModel):
     version: str | None = Field(default=None, pattern=r'^\d+\.\d+(?:\.\d+)?$')
     engine_version: str | None = Field(default=None, max_length=64, pattern=r'^[\w.+-]*$')
     ports: list[Port] | None = Field(default=None, min_length=1, max_length=16)
+    sftp_user: str | None = Field(default=None, pattern=r'^[a-z][a-z0-9_-]{2,31}$')
     sftp_key: str | None = Field(default=None, max_length=4096)
     sftp_password: str | None = Field(default=None, max_length=256)
     clear_sftp_password: bool = False

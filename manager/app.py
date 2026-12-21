@@ -947,8 +947,16 @@ def create_app(root=None, runtime=None):
 
         with store.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            for row in db.execute('SELECT spec FROM servers'):
-                other = json.loads(row['spec'])
+            all_used = set()
+            existing_rows = [json.loads(r['spec']) for r in db.execute('SELECT spec FROM servers')]
+            for other in existing_rows:
+                all_used.update((p['host'], p['protocol']) for p in other['ports'])
+                if other.get('sftp_key') or other.get('sftp_password_hash'):
+                    all_used.add((other['sftp_port'], 'tcp'))
+            if payload.get('sftp_port') is None:
+                taken = {p for p, proto in all_used if proto == 'tcp'} | {p['host'] for p in payload['ports'] if p['protocol'] == 'tcp'}
+                payload['sftp_port'] = next((pt for pt in range(2022, 2100) if pt not in taken), 2022)
+            for other in existing_rows:
                 used = {(p['host'], p['protocol']) for p in other['ports']}
                 if other.get('sftp_key') or other.get('sftp_password_hash'):
                     used.add((other['sftp_port'], 'tcp'))
@@ -984,7 +992,7 @@ def create_app(root=None, runtime=None):
             new_pw_hash = hash_sftp_password(updates['sftp_password'])
 
         merged = dict(current)
-        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_key', 'sftp_port', 'backup', 'library_mods'):
+        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods'):
             if field in updates and updates[field] is not None:
                 merged[field] = updates[field]
         merged.pop('sftp_password_hash', None)
@@ -1002,7 +1010,7 @@ def create_app(root=None, runtime=None):
 
         final_spec = dict(current)
         v_dump = validated.model_dump()
-        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'ports', 'sftp_key', 'sftp_port', 'backup', 'library_mods'):
+        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods'):
             final_spec[field] = v_dump[field]
         final_spec['engine_version'] = merged_ev
         final_spec['sftp_password_hash'] = new_pw_hash
@@ -1014,7 +1022,7 @@ def create_app(root=None, runtime=None):
                 raise HTTPException(422, 'SFTP port conflicts with game ports')
             requested.add((final_spec['sftp_port'], 'tcp'))
 
-        container_fields = ('memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_key', 'sftp_port')
+        container_fields = ('memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port')
         needs_reconfigure = (
             any(final_spec.get(k) != current.get(k) for k in container_fields)
             or new_pw_hash != existing_pw_hash
@@ -1107,6 +1115,44 @@ def create_app(root=None, runtime=None):
     @app.get('/api/servers/{sid}/metrics', dependencies=[Depends(session)])
     def server_metrics(sid: str, window: int = 300):
         return metrics.get_metrics(get(sid), window=window)
+
+    @app.get('/api/servers/{sid}/commands', dependencies=[Depends(session)])
+    def server_commands(sid: str):
+        row = get(sid)
+        defaults = [
+            'ban', 'ban-ip', 'clear', 'deop', 'difficulty', 'effect', 'enchant', 'execute',
+            'gamemode', 'gamerule', 'give', 'help', 'kick', 'kill', 'list', 'locate', 'op',
+            'pardon', 'pardon-ip', 'save-all', 'save-off', 'save-on', 'say', 'seed', 'setworldspawn',
+            'spawnpoint', 'stop', 'summon', 'teleport', 'tick query', 'time set day', 'time set night',
+            'tp', 'weather clear', 'weather rain', 'whitelist add', 'whitelist list', 'whitelist reload',
+            'whitelist remove', 'worldborder',
+        ]
+        registered = {p.get('name', '').strip() for p in (row['spec'].get('players') or []) if p.get('name')}
+        online: set[str] = set()
+        if runtime.status(sid) != 'running':
+            return {'commands': defaults, 'players': sorted(registered), 'online': [], 'source': 'default'}
+        found = set(defaults)
+        source = 'default'
+        try:
+            code, output = runtime.console(sid, 'help')
+            if code == 0 and output:
+                source = 'rcon'
+                for m in re.finditer(r'(?:^|[\s\n])/([a-zA-Z0-9_:.-]+)', output):
+                    found.add(m.group(1))
+        except Exception:
+            pass
+        try:
+            lcode, lout = runtime.console(sid, 'list')
+            if lcode == 0 and lout and ':' in lout:
+                names_part = lout.split(':', 1)[1].strip()
+                if names_part:
+                    for name in re.split(r'[,\s]+', names_part):
+                        clean = name.strip()
+                        if clean and NAME_RE.fullmatch(clean):
+                            online.add(clean)
+        except Exception:
+            pass
+        return {'commands': sorted(found), 'players': sorted(registered | online), 'online': sorted(online), 'source': source}
 
     @app.get('/api/servers/{sid}/logs', dependencies=[Depends(session)])
     def logs(sid: str, tail: int = 300):
@@ -1590,6 +1636,36 @@ def create_app(root=None, runtime=None):
                 shutil.rmtree(staging, ignore_errors=True)
 
         return schedule(sid, 'restoring', run)
+
+    @app.get('/api/settings/background', dependencies=[Depends(session)])
+    def get_background():
+        for ext, mime in (('png', 'image/png'), ('jpg', 'image/jpeg'), ('jpeg', 'image/jpeg'), ('webp', 'image/webp')):
+            p = root / f'background.{ext}'
+            if p.is_file():
+                return FileResponse(p, media_type=mime)
+        raise HTTPException(404, 'No background image')
+
+    @app.post('/api/settings/background', dependencies=[Depends(session)])
+    def upload_background(file: UploadFile = File(...)):
+        fname = (file.filename or '').lower()
+        ext = fname.rsplit('.', 1)[-1] if '.' in fname else ''
+        if ext not in {'png', 'jpg', 'jpeg', 'webp'}:
+            raise HTTPException(400, 'Supported formats: PNG, JPG, WEBP')
+        data = file.file.read(15 * 1024 * 1024 + 1)
+        if len(data) > 15 * 1024 * 1024:
+            raise HTTPException(413, 'Background image exceeds 15 MiB')
+        for old in ('png', 'jpg', 'jpeg', 'webp'):
+            (root / f'background.{old}').unlink(missing_ok=True)
+        (root / f'background.{ext}').write_bytes(data)
+        store.set_setting('has_background_image', True)
+        return {'ok': True, 'url': f'/api/settings/background?t={int(time.time())}'}
+
+    @app.delete('/api/settings/background', dependencies=[Depends(session)])
+    def delete_background():
+        for old in ('png', 'jpg', 'jpeg', 'webp'):
+            (root / f'background.{old}').unlink(missing_ok=True)
+        store.set_setting('has_background_image', False)
+        return {'ok': True}
 
     @app.get('/api/settings', dependencies=[Depends(session)])
     def get_settings():

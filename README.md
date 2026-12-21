@@ -12,6 +12,10 @@ A self-hosted control panel for **Minecraft Java servers on Docker** — create 
 
 ## UI Showroom
 
+### In-Game Authentication Mod
+Players are prompted for their server-scoped email and password directly inside Minecraft before entering the world. Unauthenticated or unmodified clients are disconnected automatically.
+![In-game authentication mod](docs/images/auth-mod.jpg)
+
 ### Servers Dashboard (Dark Theme)
 ![Servers dashboard](docs/images/servers.png)
 

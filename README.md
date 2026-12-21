@@ -1,8 +1,34 @@
+<p align="center">
+  <img src="manager/static/logo.png" alt="MinePanel logo" width="96">
+</p>
+
 # MinePanel
 
 A self-hosted control panel for **Minecraft Java servers on Docker** — create isolated Vanilla, Paper, Fabric, Quilt, Forge, NeoForge and SpongeVanilla servers from a web dashboard, manage mods and players, monitor performance, and protect your servers with an in-game **email + password login mod**.
 
 ![version](https://img.shields.io/github/v/release/elpena/minepanel?label=release) ![platform](https://img.shields.io/badge/platform-Linux%20%2B%20Docker-blue)
+
+---
+
+## UI Showroom
+
+### Servers Dashboard (Dark Theme)
+![Servers dashboard](docs/images/servers.png)
+
+### Liquid Glass Theme & Custom Wallpaper
+![Liquid Glass theme](docs/images/liquid-glass.jpg)
+
+### Live Monitoring (CPU, RAM, Disk, Network, Tick & Ticket Latency)
+![Live monitoring graphs](docs/images/monitoring.jpg)
+
+### Create Server Dialog
+![Create server dialog](docs/images/create-server.jpg)
+
+### Players & Whitelist Management
+![Players management](docs/images/players.png)
+
+### Built-in File Manager
+![File manager](docs/images/files.jpg)
 
 ---
 

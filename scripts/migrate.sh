@@ -17,6 +17,8 @@ DEST_DIR="/opt/minepanel"
 DEST_DATA="/srv/minepanel"
 NEW_GAME_HOST=""
 NEW_PUBLIC_URL=""
+NEW_PANEL_PORT=""
+NET_MODE=""
 MIGRATE_CF=""
 SETUP_CF=""
 CF_HOSTNAME=""
@@ -34,6 +36,8 @@ while [ $# -gt 0 ]; do
     --dest-data) DEST_DATA="$2"; shift 2 ;;
     --game-host) NEW_GAME_HOST="$2"; shift 2 ;;
     --public-url) NEW_PUBLIC_URL="$2"; shift 2 ;;
+    --panel-port) NEW_PANEL_PORT="$2"; shift 2 ;;
+    --net-mode) NET_MODE="$2"; shift 2 ;;
     --migrate-cloudflare) MIGRATE_CF="y"; shift ;;
     --no-cloudflare) MIGRATE_CF="n"; shift ;;
     -y|--yes) ASSUME_YES=1; shift ;;
@@ -81,6 +85,11 @@ if [ "$ASSUME_YES" -eq 0 ]; then
   read -r -p "Destination SSH port [$SSH_PORT]: " ans; SSH_PORT="${ans:-$SSH_PORT}"
   read -r -p "Destination app directory [$DEST_DIR]: " ans; DEST_DIR="${ans:-$DEST_DIR}"
   read -r -p "Destination data directory [$DEST_DATA]: " ans; DEST_DATA="${ans:-$DEST_DATA}"
+  CUR_PORT="$(sed -n 's/^PANEL_PORT=//p' "$SRC_DIR/.env" | head -n1 || echo 8080)"
+  CUR_PORT="${CUR_PORT:-8080}"
+  read -r -p "Destination dashboard port (PANEL_PORT) [$CUR_PORT]: " ans; NEW_PANEL_PORT="${ans:-$CUR_PORT}"
+  read -r -p "Is the destination a NATted VM or Bridged/LAN? [bridged/nat] (default bridged): " ans
+  case "${ans:-bridged}" in [Nn]*) NET_MODE="nat" ;; *) NET_MODE="bridged" ;; esac
   read -r -p "New PUBLIC_GAME_HOST (blank to keep current): " NEW_GAME_HOST
   read -r -p "New PANEL_PUBLIC_URL (blank to keep current): " NEW_PUBLIC_URL
   if [ -n "$CF_ID" ] && [ -z "$MIGRATE_CF" ]; then
@@ -106,6 +115,8 @@ echo
 log "Migration summary:"
 echo "  Source      : $SRC_DIR  (data: $SRC_DATA)"
 echo "  Destination : $DEST:$SSH_PORT  (app: $DEST_DIR, data: $DEST_DATA)"
+[ -n "$NEW_PANEL_PORT" ] && echo "  Panel port  : $NEW_PANEL_PORT"
+[ -n "$NET_MODE" ] && echo "  Network mode: $NET_MODE"
 [ -n "$NEW_GAME_HOST" ] && echo "  Game host   : $NEW_GAME_HOST"
 [ -n "$NEW_PUBLIC_URL" ] && echo "  Public URL  : $NEW_PUBLIC_URL"
 [ "$MIGRATE_CF" = "y" ] && echo "  Cloudflare  : migrate $CF_DIR"
@@ -125,7 +136,7 @@ log "Checking if MinePanel is installed on destination..."
 if ! ssh "${SSH_OPTS[@]}" "$DEST" "sudo test -f '$DEST_DIR/.env'"; then
   log "Installing MinePanel on $DEST..."
   ssh -t "${SSH_OPTS[@]}" "$DEST" \
-    "curl -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sudo bash -s -- --yes --dir '$DEST_DIR' --data '$DEST_DATA'"
+    "curl -fsSL https://github.com/$REPO/releases/latest/download/install.sh | sudo bash -s -- --yes --dir '$DEST_DIR' --data '$DEST_DATA' --port '${NEW_PANEL_PORT:-8080}'"
   ok "MinePanel installed on destination"
 else
   ok "Existing installation found at $DEST_DIR"
@@ -158,9 +169,9 @@ ok "Data synced"
 # Prepare updated .env locally in temp file
 TMP_ENV="$(mktemp)"
 trap 'rm -f "$TMP_ENV"' EXIT
-python3 - "$SRC_DIR/.env" "$TMP_ENV" "$DEST_DATA" "$NEW_GAME_HOST" "$NEW_PUBLIC_URL" "$MIGRATE_CF" "$DEST_DIR" <<'PY'
+python3 - "$SRC_DIR/.env" "$TMP_ENV" "$DEST_DATA" "$NEW_GAME_HOST" "$NEW_PUBLIC_URL" "$MIGRATE_CF" "$DEST_DIR" "$NEW_PANEL_PORT" <<'PY'
 import re, sys
-src, dst, dest_data, game_host, pub_url, migrate_cf, dest_dir = sys.argv[1:]
+src, dst, dest_data, game_host, pub_url, migrate_cf, dest_dir, panel_port = sys.argv[1:]
 text = open(src).read()
 def set_kv(k, v):
     global text
@@ -169,6 +180,8 @@ def set_kv(k, v):
     else:
         text += f'\n{k}={v}\n'
 set_kv('PANEL_DATA', dest_data)
+if panel_port:
+    set_kv('PANEL_PORT', panel_port)
 if game_host:
     set_kv('PUBLIC_GAME_HOST', game_host)
 if pub_url:
@@ -255,5 +268,12 @@ echo
 echo "Next steps:"
 echo "  1. Open the dashboard on the new server and verify all servers/players appear."
 echo "  2. For each server, click Manage -> Retry (or Start) to recreate its container & network."
-echo "  3. Forward/allow your game ports (e.g. 25565/tcp, 24454/udp, 2022/tcp) on the new host."
+if [ "$NET_MODE" = "nat" ]; then
+  echo "  3. [NATted VM] Forward these ports from your host/hypervisor to the VM:"
+  echo "       - TCP $SSH_PORT (SSH), TCP $DEST_PORT (panel, if not using Cloudflare Tunnel)"
+  echo "       - TCP 25565 (Minecraft Java), UDP 24454 (Simple Voice Chat), TCP 2022 (SFTP)"
+  echo "       And make sure PUBLIC_GAME_HOST points to the host/router address players connect to."
+else
+  echo "  3. [Bridged/LAN] Allow your game ports (e.g. 25565/tcp, 24454/udp, 2022/tcp) in the VM firewall/router."
+fi
 echo "  4. Once verified, you can decommission the old server."

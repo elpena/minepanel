@@ -1,0 +1,5 @@
+name: MinePanelMap
+version: 0.1.0
+main: dev.minepanel.map.paper.MinePanelMapPaper
+api-version: '1.20'
+description: Lightweight server-side terrain map scanner for MinePanel.

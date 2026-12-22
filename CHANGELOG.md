@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.3.2
+
+- **Live Map & Player Quick Actions (`Manage → Map`):**
+  - Shaded terrain map viewer (`GET /api/servers/{sid}/map/terrain.png`) with `minepanel-map` Fabric/Quilt `1.21.1` & Paper `1.20.1+` server-side scanner sources (`map-mod/`, `map-mod-paper/`).
+  - Live player positions, 7-day coordinate history with automatic & manual purge, **clamped edge markers** for out-of-bounds players, **`Zoom to player`**, and **`−` / `＋` / `Reset`** zoom controls.
+  - **Bed / respawn locations** (`🛏️`) read directly from player NBT (`SpawnX`/`SpawnY`/`SpawnZ`) shown on the map and player list.
+  - **Quick actions:** searchable **Give item** picker with icons, interactive **Teleport (`tp`)** to player or coordinates, and **Kick**.
+- **MinePanel CLI (`/usr/local/bin/minepanel`, `scripts/minepanel-cli.py`):**
+  - `minepanel admin passwd reset`
+  - `minepanel user passwd change <username>`
+  - `minepanel server list` / `start` / `stop` / `restart`
+- **File content search (`Manage → Files`):** recursive text search across server config/log files (`GET /api/servers/{sid}/files/search`).
+- **Console command & player autocompletion:** custom themed dropdown with `↑`/`↓`, `Tab` (keeps focus), and online/registered player completion.
+- **Multi-user panel accounts & RBAC:** `panel_users` storage and `GET/POST/PUT/DELETE /api/users` with scoped permissions & server allowlists.
+- **Server Experience Templates:** *Survival + Voice*, *Industrial / Tech*, *Horror*, *Psychological / Atmospheric*, and *Vanilla+* presets in **Create server**.
+- **Per-server card personalization & search:** live-editable `tags`, `card_color` (tinted fill + auto-contrast text/buttons), `tag_color`, engine icons, descriptive port labels, and live server search bar.
+- **UI & Branding:** custom logo/favicon, **Settings & Access ▾** cascade menu with separate **Connection info** and **Theme & Appearance** pages, background image upload, and Liquid Glass opacity/tint/glow fixes.
+
 ## v0.3.1
 
 - **Force stop (`kill`) action** next to **Stop (game)** for immediately stopping unresponsive game containers.

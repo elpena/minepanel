@@ -703,6 +703,65 @@ async function refreshCurrentView() {
   }
 }
 
+function engineIcon(engine) {
+  const e = String(engine || '').toUpperCase();
+  if (e === 'FABRIC') return '🧵';
+  if (e === 'FORGE') return '⚒️';
+  if (e === 'NEOFORGE') return '🦊';
+  if (e === 'QUILT') return '🧶';
+  if (e === 'PAPER') return '📄';
+  if (e === 'SPONGEVANILLA') return '🧽';
+  return '🟩';
+}
+
+const MC_ITEMS = [
+  ['minecraft:diamond', '💎', 'Diamond'],
+  ['minecraft:diamond_sword', '⚔️', 'Diamond Sword'],
+  ['minecraft:diamond_pickaxe', '⛏️', 'Diamond Pickaxe'],
+  ['minecraft:diamond_axe', '🪓', 'Diamond Axe'],
+  ['minecraft:diamond_chestplate', '🛡️', 'Diamond Chestplate'],
+  ['minecraft:netherite_ingot', '⬛', 'Netherite Ingot'],
+  ['minecraft:netherite_sword', '🗡️', 'Netherite Sword'],
+  ['minecraft:netherite_pickaxe', '⛏️', 'Netherite Pickaxe'],
+  ['minecraft:iron_ingot', '⛓️', 'Iron Ingot'],
+  ['minecraft:gold_ingot', '🪙', 'Gold Ingot'],
+  ['minecraft:emerald', '🟢', 'Emerald'],
+  ['minecraft:golden_apple', '🍎', 'Golden Apple'],
+  ['minecraft:enchanted_golden_apple', '🌟', 'Enchanted Golden Apple'],
+  ['minecraft:bread', '🍞', 'Bread'],
+  ['minecraft:cooked_beef', '🥩', 'Steak'],
+  ['minecraft:torch', '🔥', 'Torch'],
+  ['minecraft:oak_log', '🪵', 'Oak Log'],
+  ['minecraft:cobblestone', '🧱', 'Cobblestone'],
+  ['minecraft:shield', '🛡️', 'Shield'],
+  ['minecraft:bow', '🏹', 'Bow'],
+  ['minecraft:arrow', '➶', 'Arrow'],
+  ['minecraft:elytra', '🪽', 'Elytra'],
+  ['minecraft:firework_rocket', '🚀', 'Firework Rocket'],
+  ['minecraft:ender_pearl', '🔮', 'Ender Pearl'],
+  ['minecraft:experience_bottle', '✨', 'Bottle o\' Enchanting'],
+  ['minecraft:totem_of_undying', '🗿', 'Totem of Undying'],
+  ['minecraft:water_bucket', '🪣', 'Water Bucket'],
+  ['minecraft:lava_bucket', '🌋', 'Lava Bucket'],
+  ['minecraft:compass', '🧭', 'Compass'],
+  ['minecraft:white_bed', '🛏️', 'Bed'],
+  ['minecraft:chest', '🧰', 'Chest'],
+  ['minecraft:crafting_table', '🔨', 'Crafting Table'],
+  ['minecraft:obsidian', '🟪', 'Obsidian'],
+  ['minecraft:shulker_box', '📦', 'Shulker Box'],
+  ['minecraft:nether_star', '⭐', 'Nether Star'],
+  ['minecraft:apple', '🍏', 'Apple'],
+  ['minecraft:coal', '⚫', 'Coal'],
+  ['minecraft:redstone', '🔴', 'Redstone'],
+  ['minecraft:lapis_lazuli', '🔵', 'Lapis Lazuli'],
+  ['minecraft:wheat', '🌾', 'Wheat'],
+];
+
+function findMcItem(id) {
+  const clean = String(id || '').trim().toLowerCase();
+  return MC_ITEMS.find(([k]) => k === clean || k === `minecraft:${clean}`);
+}
+
 function renderServers() {
   const running = fleet.filter(s => s.container_status === 'running').length;
   const totalRam = fleet.reduce((acc, s) => acc + (s.spec.memory_mb || 0), 0) / 1024;
@@ -723,19 +782,36 @@ function renderServers() {
     return;
   }
 
-  $('#servers-grid').innerHTML = fleet.map(s => {
+  const q = ($('#server-search')?.value || '').trim().toLowerCase();
+  const visibleFleet = q ? fleet.filter(s => {
+    const mods = (s.resolved_mods || []).map(m => `${m.name || ''} ${m.filename || ''}`).join(' ');
+    const ports = (s.spec.ports || []).map(p => `${p.host} ${p.target} ${p.protocol}`).join(' ');
+    const hay = [
+      s.id, s.spec.name, s.spec.engine, s.spec.version, `java ${s.spec.java}`,
+      (s.spec.tags || []).join(' '), mods, ports, s.container_status, s.state,
+    ].join(' ').toLowerCase();
+    return hay.includes(q);
+  }) : fleet;
+
+  if (!visibleFleet.length) {
+    $('#servers-grid').innerHTML = `<div class="empty-state"><h2>No matching servers</h2><p class="hint">Try clearing your search filter.</p></div>`;
+    return;
+  }
+
+  $('#servers-grid').innerHTML = visibleFleet.map(s => {
     const port = s.spec.ports.find(p => p.target === 25565 && p.protocol === 'tcp')?.host ?? '—';
     const badgeCls = s.state.startsWith('error') ? 'error' : (s.container_status === 'running' ? 'running' : '');
     const selCls = selected === s.id ? 'selected' : '';
     return `
-      <article class="server-card ${selCls}">
+      <article class="server-card ${selCls}" data-card-color="${esc(s.spec.card_color || '')}" data-tag-color="${esc(s.spec.tag_color || '')}">
         <div class="server-card-top">
           <span class="status-badge ${badgeCls}">${esc(s.container_status)}</span>
           <span class="hint">${esc(s.state)}</span>
         </div>
         <div>
-          <h3>${esc(s.spec.name)}</h3>
+          <h3>${engineIcon(s.spec.engine)} ${esc(s.spec.name)}</h3>
           <div class="server-meta">${esc(s.spec.engine)} · ${esc(s.spec.version)} · Java ${esc(s.spec.java)}</div>
+          ${(s.spec.tags || []).length ? `<div class="server-tags">${s.spec.tags.map(t => `<span class="server-tag">${esc(t)}</span>`).join('')}</div>` : ''}
         </div>
         <div class="metrics-row">
           <span>${(s.spec.memory_mb / 1024).toFixed(1)} GiB RAM</span>
@@ -752,6 +828,51 @@ function renderServers() {
       </article>
     `;
   }).join('');
+
+  $$('#servers-grid .server-card').forEach(card => {
+    const cc = card.dataset.cardColor;
+    if (cc && /^#[0-9a-f]{6}$/i.test(cc)) {
+      const n = parseInt(cc.slice(1), 16);
+      const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+      const isGlass = document.documentElement.getAttribute('data-theme') === 'glass';
+      const fg = contrastTextFor(cc);
+      card.style.borderColor = cc;
+      card.style.background = isGlass
+        ? `linear-gradient(155deg, rgba(${r},${g},${b},0.34) 0%, rgba(${r},${g},${b},0.46) 100%)`
+        : cc;
+      card.style.boxShadow = `0 0 0 1px ${cc}66, 0 10px 28px ${cc}28`;
+      const isBright = fg === '#0a0a0a';
+      if (!isGlass) {
+        card.style.color = fg;
+        card.style.setProperty('--text', fg);
+        card.style.setProperty('--muted', isBright ? 'rgba(10,10,10,0.72)' : 'rgba(248,250,252,0.80)');
+      } else {
+        card.style.color = '#f8fafc';
+        card.style.setProperty('--text', '#f8fafc');
+        card.style.setProperty('--muted', 'rgba(248,250,252,0.84)');
+      }
+      card.querySelectorAll('.btn').forEach(btn => {
+        btn.style.background = !isGlass && isBright ? 'rgba(0,0,0,0.82)' : 'rgba(0,0,0,0.45)';
+        btn.style.color = '#f8fafc';
+        btn.style.borderColor = !isGlass && isBright ? 'rgba(0,0,0,0.9)' : 'rgba(255,255,255,0.28)';
+      });
+      card.querySelectorAll('.status-badge.running').forEach(b => {
+        b.style.background = !isGlass && isBright ? 'rgba(0,0,0,0.82)' : '';
+        b.style.color = !isGlass && isBright ? '#4ade80' : '';
+      });
+      card.querySelectorAll('.server-tag').forEach(t => {
+        t.style.borderColor = !isGlass && isBright ? 'rgba(0,0,0,0.28)' : 'rgba(255,255,255,0.28)';
+      });
+    }
+    const tc = card.dataset.tagColor;
+    if (tc && /^#[0-9a-f]{6}$/i.test(tc)) {
+      card.querySelectorAll('.server-tag').forEach(el => {
+        el.style.backgroundColor = tc;
+        el.style.borderColor = tc;
+        el.style.color = contrastTextFor(tc);
+      });
+    }
+  });
 
   $$('.manage-btn').forEach(btn => {
     btn.onclick = () => {
@@ -790,7 +911,7 @@ async function renderDetail() {
     <div class="row-between">
       <div>
         <div class="hint" id="detail-status-line">Server ID: <code>${esc(s.id)}</code> · ${esc(s.state)} · ${esc(s.container_status)}</div>
-        <h2>${esc(s.spec.name)}</h2>
+        <h2>${engineIcon(s.spec.engine)} ${esc(s.spec.name)}</h2>
       </div>
       <div class="row-gap">
         <button type="button" class="btn sm srv-act" data-act="start">Start</button>
@@ -802,7 +923,7 @@ async function renderDetail() {
       </div>
     </div>
     <nav class="detail-tabs">
-      ${['overview', 'monitoring', 'mods', 'console', 'files', 'players', 'access', 'backups', 'settings'].map(t =>
+      ${['overview', 'monitoring', 'map', 'mods', 'console', 'files', 'players', 'access', 'backups', 'settings'].map(t =>
         `<button type="button" class="detail-tab ${detailTab === t ? 'selected' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`
       ).join('')}
     </nav>
@@ -836,6 +957,7 @@ async function renderDetail() {
   try {
     if (detailTab === 'overview') await renderTabOverview(s, body);
     else if (detailTab === 'monitoring') await renderTabMonitoring(s, body);
+    else if (detailTab === 'map') await renderTabMap(s, body);
     else if (detailTab === 'mods') await renderTabMods(s, body);
     else if (detailTab === 'console') await renderTabConsole(s, body);
     else if (detailTab === 'files') await renderTabFiles(s, body);
@@ -1201,6 +1323,271 @@ async function renderTabMonitoring(s, body) {
   metricsTimer = setInterval(pull, 3000);
 }
 
+async function renderTabMap(s, body) {
+  body.innerHTML = `
+    <div class="stack">
+      <div class="row-between">
+        <span class="hint">Live player positions &amp; 7-day coordinate log (auto-purged older than 7 days).</span>
+        <div class="row-gap">
+          <button type="button" class="btn sm" id="map-refresh">Refresh</button>
+          <button type="button" class="btn sm danger" id="map-purge">Purge coord logs</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card stack">
+          <div class="row-between">
+            <h3>Live map</h3>
+            <div class="row-gap">
+              <button type="button" class="btn sm" id="map-zoom-out" title="Zoom out">−</button>
+              <span class="hint" id="map-zoom-val">100%</span>
+              <button type="button" class="btn sm" id="map-zoom-in" title="Zoom in">＋</button>
+              <button type="button" class="btn sm" id="map-zoom-reset" title="Reset zoom">Reset</button>
+            </div>
+          </div>
+          <div id="map-canvas-box">Loading…</div>
+        </div>
+        <div class="card stack">
+          <h3>Players &amp; Quick actions</h3>
+          <div id="map-players-list" class="stack"><p class="hint">Loading…</p></div>
+          <div id="map-selected-box" class="inline-edit-box hidden"></div>
+        </div>
+      </div>
+    </div>
+  `;
+  let selectedPlayer = null;
+  let lastData = { players: [], history: [] };
+  let mapZoom = 1;
+  let mapCenter = null;
+
+  function renderSelected(p) {
+    const box = $('#map-selected-box');
+    if (!box || !p) return;
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div class="stack">
+        <div><strong>${esc(p.player)}</strong> <span class="hint">(${esc(p.dim)})</span></div>
+        <div class="row-between">
+          <code>X: ${p.x}  Y: ${p.y}  Z: ${p.z}</code>
+          <button type="button" class="btn sm" id="qa-focus-player">Zoom to player</button>
+        </div>
+        <div class="stack">
+          <span class="hint">Give item <strong id="qa-item-preview">💎 Diamond</strong></span>
+          <div class="cmd-input-wrap">
+            <div id="qa-item-ac" class="cmd-ac" hidden></div>
+            <input id="qa-item" placeholder="Search item (e.g. diamond, elytra, torch)" value="minecraft:diamond" autocomplete="off">
+          </div>
+          <div class="row-gap">
+            <input id="qa-count" type="number" min="1" max="640" value="1">
+            <button type="button" class="btn sm primary" id="qa-give">Give</button>
+          </div>
+        </div>
+        <div class="stack">
+          <div class="row-between">
+            <span class="hint">Teleport</span>
+            <select id="qa-tp-mode">
+              <option value="coords">To coordinates</option>
+              <option value="player">To player</option>
+            </select>
+          </div>
+          <div id="qa-tp-coords" class="row-gap">
+            <label>X<input id="qa-tp-x" type="number" step="0.1" value="${p.x}"></label>
+            <label>Y<input id="qa-tp-y" type="number" step="0.1" value="${p.y}"></label>
+            <label>Z<input id="qa-tp-z" type="number" step="0.1" value="${p.z}"></label>
+          </div>
+          <div id="qa-tp-player-wrap" class="hidden">
+            <select id="qa-tp-target">
+              ${(lastData.players || []).filter(o => o.player !== p.player).map(o =>
+                `<option value="${esc(o.player)}">${esc(o.player)} (X:${o.x} Y:${o.y} Z:${o.z})</option>`
+              ).join('') || '<option value="">No other players online</option>'}
+            </select>
+          </div>
+          <div><button type="button" class="btn sm" id="qa-tp">Teleport ${esc(p.player)}</button></div>
+        </div>
+        <div class="row-gap">
+          <input id="qa-kick-reason" placeholder="Kick reason" value="Kicked by admin">
+          <button type="button" class="btn sm danger" id="qa-kick">Kick</button>
+        </div>
+      </div>
+    `;
+    const runQa = async payload => {
+      try {
+        const res = await api(`/servers/${s.id}/quick-action`, { method: 'POST', body: { player: p.player, ...payload } });
+        notice(`Executed: ${res.command}${res.output ? ' — ' + res.output : ''}`);
+      } catch (err) {
+        notice(err.message, true);
+      }
+    };
+    const focusBtn = $('#qa-focus-player');
+    if (focusBtn) {
+      focusBtn.onclick = () => {
+        mapCenter = { x: p.x, z: p.z };
+        setZoom(2.5);
+      };
+    }
+    $('#qa-give').onclick = () => runQa({ action: 'give', item: $('#qa-item').value.trim(), count: Number($('#qa-count').value || 1) });
+    const qi = $('#qa-item');
+    const qaAc = $('#qa-item-ac');
+    const qp = $('#qa-item-preview');
+    const updatePreview = val => {
+      const hit = findMcItem(val);
+      if (qp) qp.textContent = hit ? `${hit[1]} ${hit[2]}` : (val ? `📦 ${val}` : '');
+    };
+    if (qi && qaAc) {
+      qi.oninput = () => {
+        const term = qi.value.trim().toLowerCase();
+        updatePreview(term);
+        const matches = MC_ITEMS.filter(([id, , name]) =>
+          !term || id.includes(term) || name.toLowerCase().includes(term)
+        ).slice(0, 10);
+        if (!matches.length || (matches.length === 1 && matches[0][0] === term)) { qaAc.hidden = true; return; }
+        qaAc.innerHTML = matches.map(([id, icon, name]) =>
+          `<button type="button" class="cmd-ac-item" data-id="${esc(id)}">${icon} ${esc(name)} <span class="hint">${esc(id)}</span></button>`
+        ).join('');
+        qaAc.hidden = false;
+        qaAc.querySelectorAll('.cmd-ac-item').forEach(btn => {
+          btn.onmousedown = ev => {
+            ev.preventDefault();
+            qi.value = btn.dataset.id;
+            updatePreview(qi.value);
+            qaAc.hidden = true;
+            qi.focus();
+          };
+        });
+      };
+      qi.onfocus = () => qi.oninput();
+      qi.onblur = () => setTimeout(() => { qaAc.hidden = true; }, 120);
+    }
+    const tpMode = $('#qa-tp-mode');
+    if (tpMode) {
+      tpMode.onchange = () => {
+        const toPlayer = tpMode.value === 'player';
+        $('#qa-tp-coords')?.classList.toggle('hidden', toPlayer);
+        $('#qa-tp-player-wrap')?.classList.toggle('hidden', !toPlayer);
+      };
+    }
+    $('#qa-tp').onclick = () => {
+      if (tpMode && tpMode.value === 'player') {
+        const tgt = ($('#qa-tp-target')?.value || '').trim();
+        if (!tgt) { notice('No target player selected.', true); return; }
+        runQa({ action: 'tp', target: tgt });
+      } else {
+        runQa({ action: 'tp', x: Number($('#qa-tp-x').value), y: Number($('#qa-tp-y').value), z: Number($('#qa-tp-z').value) });
+      }
+    };
+    $('#qa-kick').onclick = () => runQa({ action: 'kick', reason: $('#qa-kick-reason').value.trim() });
+  }
+
+  async function loadMap() {
+    try {
+      lastData = await api(`/servers/${s.id}/map`);
+    } catch (err) {
+      notice(err.message, true);
+      return;
+    }
+    const pts = lastData.players || [];
+    const hist = lastData.history || [];
+    const terrain = lastData.terrain || null;
+    const allPts = pts.length ? pts : hist.slice(0, 100);
+    const minX = terrain ? terrain.minX : (allPts.length ? Math.min(...allPts.map(p => p.x)) - 40 : -100);
+    const maxX = terrain ? terrain.maxX : (allPts.length ? Math.max(...allPts.map(p => p.x)) + 40 : 100);
+    const minZ = terrain ? terrain.minZ : (allPts.length ? Math.min(...allPts.map(p => p.z)) - 40 : -100);
+    const maxZ = terrain ? terrain.maxZ : (allPts.length ? Math.max(...allPts.map(p => p.z)) + 40 : 100);
+    const spanX = Math.max(20, maxX - minX);
+    const spanZ = Math.max(20, maxZ - minZ);
+    const sx = x => (24 + ((x - minX) / spanX) * 472).toFixed(1);
+    const sz = z => (24 + ((z - minZ) / spanZ) * 292).toFixed(1);
+    const terrainImg = terrain
+      ? `<image href="/api/servers/${encodeURIComponent(s.id)}/map/terrain.png?t=${encodeURIComponent(terrain.updatedAt || Date.now())}" x="24" y="24" width="472" height="292" preserveAspectRatio="none"/>`
+      : '';
+    const trailSvg = hist.slice(0, 200).map(h => `<circle class="chart-dot-blue" cx="${sx(h.x)}" cy="${sz(h.z)}" r="1.8" opacity="0.35"/>`).join('');
+    const liveSvg = pts.map(p => `
+      <g class="map-player-dot" data-player="${esc(p.player)}">
+        <circle class="chart-dot-green" cx="${sx(p.x)}" cy="${sz(p.z)}" r="5.5"/>
+        <text class="chart-axis-text" x="${(Number(sx(p.x)) + 8).toFixed(1)}" y="${(Number(sz(p.z)) + 4).toFixed(1)}">${esc(p.player)}</text>
+      </g>`).join('');
+    const box = $('#map-canvas-box');
+    if (box) {
+      const vw = 520 / mapZoom;
+      const vh = 340 / mapZoom;
+      let cx = 260, cy = 170;
+      if (mapCenter) {
+        cx = Math.max(24, Math.min(496, Number(sx(mapCenter.x))));
+        cy = Math.max(24, Math.min(316, Number(sz(mapCenter.z))));
+      }
+      const vx = Math.max(0, Math.min(520 - vw, cx - vw / 2));
+      const vy = Math.max(0, Math.min(340 - vh, cy - vh / 2));
+      const clampX = x => Math.max(24, Math.min(496, Number(sx(x))));
+      const clampZ = z => Math.max(24, Math.min(316, Number(sz(z))));
+      const markerSvg = pts.map(p => {
+        const out = p.x < minX || p.x > maxX || p.z < minZ || p.z > maxZ;
+        const cx = clampX(p.x).toFixed(1);
+        const cz = clampZ(p.z).toFixed(1);
+        return `<g class="map-player-dot" data-player="${esc(p.player)}">
+          <circle class="${out ? 'chart-dot-amber' : 'chart-dot-green'}" cx="${cx}" cy="${cz}" r="6" stroke="#0a0a0a" stroke-width="1.5"/>
+          <text class="chart-axis-text" x="${(Number(cx) + 8).toFixed(1)}" y="${(Number(cz) + 4).toFixed(1)}">${esc(p.player)}${out ? ' (edge)' : ''}</text>
+        </g>`;
+      }).join('');
+      const bedSvg = pts.filter(p => p.bed).map(p => {
+        const bx = clampX(p.bed.x).toFixed(1);
+        const bz = clampZ(p.bed.z).toFixed(1);
+        return `<text x="${bx}" y="${bz}" text-anchor="middle" font-size="12">🛏️</text>`;
+      }).join('');
+      box.innerHTML = `<svg class="metric-svg" viewBox="${vx.toFixed(1)} ${vy.toFixed(1)} ${vw.toFixed(1)} ${vh.toFixed(1)}" role="img">
+        <rect class="meter-track" x="0" y="0" width="520" height="340" rx="10"/>
+        ${terrainImg}
+        <line class="chart-grid" x1="130" y1="0" x2="130" y2="340" opacity="0.35"/>
+        <line class="chart-grid" x1="260" y1="0" x2="260" y2="340"/>
+        <line class="chart-grid" x1="390" y1="0" x2="390" y2="340"/>
+        <line class="chart-grid" x1="0" y1="85" x2="520" y2="85"/>
+        <line class="chart-grid" x1="0" y1="170" x2="520" y2="170"/>
+        <line class="chart-grid" x1="0" y1="255" x2="520" y2="255"/>
+        <text class="chart-axis-text" x="8" y="16">Z: ${minZ.toFixed(0)}</text>
+        <text class="chart-axis-text" x="8" y="330">Z: ${maxZ.toFixed(0)}</text>
+        <text class="chart-axis-text" x="260" y="330" text-anchor="middle">X: ${minX.toFixed(0)} … ${maxX.toFixed(0)}</text>
+        ${trailSvg}${bedSvg}${markerSvg}
+      </svg><p class="hint">Shaded terrain snapshot + live player markers (amber = player is outside snapshot bounds). Use ＋ / − to zoom.</p>`;
+    }
+    const listEl = $('#map-players-list');
+    if (listEl) {
+      const seen = new Map();
+      for (const p of pts) seen.set(p.player, { ...p, online: true });
+      for (const h of hist) if (!seen.has(h.player)) seen.set(h.player, { ...h, online: false });
+      const items = [...seen.values()];
+      listEl.innerHTML = items.length ? items.map(p => `
+        <button type="button" class="btn sm map-pick" data-player="${esc(p.player)}">
+          ${p.online ? '🟢 ' : '⚪ '}${esc(p.player)} — X:${p.x} Y:${p.y} Z:${p.z}${p.bed ? ` · 🛏️ ${p.bed.x}, ${p.bed.y}, ${p.bed.z}` : ''}
+        </button>`).join('') : '<p class="hint">No player coordinates recorded yet. Join the server and click Refresh.</p>';
+      listEl.querySelectorAll('.map-pick').forEach(btn => {
+        btn.onclick = () => {
+          selectedPlayer = items.find(i => i.player === btn.dataset.player);
+          renderSelected(selectedPlayer);
+        };
+      });
+    }
+  }
+
+  const setZoom = z => {
+    mapZoom = Math.max(0.5, Math.min(4, z));
+    const zv = $('#map-zoom-val');
+    if (zv) zv.textContent = `${Math.round(mapZoom * 100)}%`;
+    loadMap();
+  };
+  $('#map-zoom-in').onclick = () => setZoom(mapZoom * 1.35);
+  $('#map-zoom-out').onclick = () => setZoom(mapZoom / 1.35);
+  $('#map-zoom-reset').onclick = () => { mapCenter = null; setZoom(1); };
+  $('#map-refresh').onclick = loadMap;
+  $('#map-purge').onclick = async () => {
+    try {
+      const res = await api(`/servers/${s.id}/map/purge`, { method: 'POST' });
+      notice(`Purged ${res.removed} coordinate log entries.`);
+      await loadMap();
+    } catch (err) {
+      notice(err.message, true);
+    }
+  };
+  await loadMap();
+}
+
 async function renderTabMods(s, body) {
   await fetchLibrary();
   const engine = s.spec.engine;
@@ -1453,6 +1840,12 @@ async function renderTabFiles(s, body) {
         <strong>Drop files here or click to upload into <code id="f-cur-label">${esc(currentPath)}</code></strong>
         <input type="file" id="f-input" class="hidden" multiple>
       </div>
+      <form id="f-search-form" class="row-gap">
+        <input id="f-search-q" type="search" placeholder="🔍 Search inside config/text files (e.g. seed, motd, max-players)" minlength="2" required>
+        <button type="submit" class="btn sm">Search content</button>
+        <button type="button" class="btn sm hidden" id="f-search-clear">Clear</button>
+      </form>
+      <div id="f-search-results" class="hidden stack"></div>
       <div id="f-list"></div>
     </div>
   `;
@@ -1659,6 +2052,46 @@ async function renderTabFiles(s, body) {
   };
 
   await loadDir();
+  const fSearchForm = $('#f-search-form');
+  const fSearchRes = $('#f-search-results');
+  const fSearchClear = $('#f-search-clear');
+  if (fSearchForm && fSearchRes) {
+    fSearchForm.onsubmit = async ev => {
+      ev.preventDefault();
+      const q = ($('#f-search-q')?.value || '').trim();
+      if (q.length < 2) return;
+      fSearchRes.classList.remove('hidden');
+      fSearchRes.innerHTML = '<p class="hint">Searching…</p>';
+      try {
+        const res = await api(`/servers/${s.id}/files/search?q=${encodeURIComponent(q)}`);
+        fSearchClear?.classList.remove('hidden');
+        if (!res.matches.length) {
+          fSearchRes.innerHTML = `<p class="hint">No matches found for "${esc(q)}".</p>`;
+          return;
+        }
+        fSearchRes.innerHTML = `<div class="table-wrap"><table>
+          <thead><tr><th>File</th><th>Line</th><th>Match</th></tr></thead>
+          <tbody>
+            ${res.matches.map(m => `<tr>
+              <td><code>${esc(m.path)}</code></td>
+              <td class="hint">${m.line}</td>
+              <td><code>${esc(m.snippet)}</code></td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>`;
+      } catch (err) {
+        fSearchRes.innerHTML = `<p class="text-danger">${esc(err.message)}</p>`;
+      }
+    };
+    if (fSearchClear) {
+      fSearchClear.onclick = () => {
+        $('#f-search-q').value = '';
+        fSearchRes.classList.add('hidden');
+        fSearchRes.innerHTML = '';
+        fSearchClear.classList.add('hidden');
+      };
+    }
+  }
 }
 
 async function renderTabPlayers(s, body) {
@@ -1932,6 +2365,21 @@ async function renderTabServerSettings(s, body) {
           <input id="sp-ever" value="${esc(s.spec.engine_version || '')}" placeholder="${esc(bMeta.placeholder)}" ${bMeta.disabled ? 'disabled' : ''}>
           <small class="hint-inline" id="sp-ever-hint">${esc(bMeta.hint)}</small>
         </label>
+        <label class="full">Tags (comma-separated, e.g. survival, voice, friends)<input id="sp-tags" value="${esc((s.spec.tags || []).join(', '))}" placeholder="survival, voice, friends"></label>
+        <div class="stack">
+          <span class="hint">Card accent color</span>
+          <div class="accent-row">
+            <input type="color" id="sp-card-color" value="${esc(s.spec.card_color || '#a3e635')}" aria-label="Card accent color">
+            <button type="button" class="btn sm" id="sp-card-color-clear">Default</button>
+          </div>
+        </div>
+        <div class="stack">
+          <span class="hint">Tag pill color</span>
+          <div class="accent-row">
+            <input type="color" id="sp-tag-color" value="${esc(s.spec.tag_color || '#a3e635')}" aria-label="Tag pill color">
+            <button type="button" class="btn sm" id="sp-tag-color-clear">Default</button>
+          </div>
+        </div>
         <label>SFTP username<input id="sp-sftp-user" value="${esc(s.spec.sftp_user || 'minecraft')}" pattern="[a-z][a-z0-9_-]{2,31}" maxlength="32"></label>
         <label>SFTP port<input id="sp-sftp-port" type="number" value="${esc(s.spec.sftp_port)}" min="1024" max="65535" required></label>
         <label>Backup interval (hours, 0=off)<input id="sp-bint" type="number" value="${esc(bcfg.interval_hours)}" min="0" max="720" required></label>
@@ -1985,8 +2433,12 @@ async function renderTabServerSettings(s, body) {
 
   $('#srv-patch-form').onsubmit = async e => {
     e.preventDefault();
+    const tagList = ($('#sp-tags')?.value || '').split(',').map(t => t.trim()).filter(Boolean).slice(0, 12);
     const payload = {
       name: $('#sp-name').value.trim(),
+      tags: tagList,
+      card_color: $('#sp-card-color')?.dataset.cleared ? '' : ($('#sp-card-color')?.value || ''),
+      tag_color: $('#sp-tag-color')?.dataset.cleared ? '' : ($('#sp-tag-color')?.value || ''),
       memory_mb: Number($('#sp-mem').value),
       cpus: Number($('#sp-cpu').value),
       java: Number($('#sp-java').value),
@@ -2526,6 +2978,25 @@ async function renderSettingsPage() {
       </section>
 
       <section class="card stack full">
+        <h2>Panel users &amp; permissions</h2>
+        <p class="hint">Create additional panel accounts with scoped permissions. Leave server IDs blank to allow all servers.</p>
+        <div id="users-list" class="table-wrap"><p class="hint">Loading users…</p></div>
+        <form id="user-create-form" class="stack">
+          <div class="grid-2">
+            <label>Username<input id="pu-name" placeholder="moderator" pattern="[a-z][a-z0-9_-]{2,31}" required></label>
+            <label>Password (8+ chars)<input id="pu-pass" type="password" minlength="8" autocomplete="new-password" required></label>
+          </div>
+          <div class="row-gap">
+            ${[['view', 'View'], ['modify', 'Modify / actions'], ['create', 'Create'], ['delete', 'Delete'], ['manage_ips', 'IP rules'], ['manage_users', 'Manage users']].map(([k, l]) =>
+              `<label class="check"><input type="checkbox" class="pu-perm" value="${k}" ${k === 'view' ? 'checked' : ''}> ${l}</label>`
+            ).join('')}
+          </div>
+          <label>Allowed server IDs (comma-separated, blank = all)<input id="pu-servers" placeholder="e.g. e68b678c2dd0"></label>
+          <div><button class="btn primary sm" type="submit">Add panel user</button></div>
+        </form>
+      </section>
+
+      <section class="card stack full">
         <h2>Fixed storage slots</h2>
         <p class="hint">Pre-allocated ext4 loopback volumes enforced at the Linux filesystem level.</p>
         <div class="table-wrap"><table>
@@ -2548,6 +3019,51 @@ async function renderSettingsPage() {
       </section>
     </div>
   `;
+
+  const loadPanelUsers = async () => {
+    const box = $('#users-list');
+    if (!box) return;
+    try {
+      const users = await api('/users');
+      box.innerHTML = users.length ? `<table>
+        <thead><tr><th>Username</th><th>Permissions</th><th>Servers</th><th>Action</th></tr></thead>
+        <tbody>
+          ${users.map(u => `<tr>
+            <td><strong>${esc(u.username)}</strong></td>
+            <td class="hint">${esc((u.permissions || []).join(', ') || 'none')}</td>
+            <td class="hint">${esc((u.server_ids || []).length ? u.server_ids.join(', ') : 'All servers')}</td>
+            <td><button type="button" class="btn sm danger pu-del" data-user="${esc(u.username)}">Remove</button></td>
+          </tr>`).join('')}
+        </tbody>
+      </table>` : '<p class="hint">Only the primary admin account exists.</p>';
+      box.querySelectorAll('.pu-del').forEach(btn => {
+        btn.onclick = async () => {
+          try {
+            await api(`/users/${encodeURIComponent(btn.dataset.user)}`, { method: 'DELETE' });
+            notice(`Removed user ${btn.dataset.user}.`);
+            await loadPanelUsers();
+          } catch (err) { notice(err.message, true); }
+        };
+      });
+    } catch (err) {
+      box.innerHTML = `<p class="hint">${esc(err.message)}</p>`;
+    }
+  };
+  await loadPanelUsers();
+  $('#user-create-form').onsubmit = async e => {
+    e.preventDefault();
+    const perms = [...document.querySelectorAll('.pu-perm:checked')].map(c => c.value);
+    const sids = ($('#pu-servers').value || '').split(',').map(x => x.trim()).filter(Boolean);
+    try {
+      await api('/users', {
+        method: 'POST',
+        body: { username: $('#pu-name').value.trim(), password: $('#pu-pass').value, permissions: perms, server_ids: sids },
+      });
+      e.target.reset();
+      notice('Panel user created.');
+      await loadPanelUsers();
+    } catch (err) { notice(err.message, true); }
+  };
 
   $('#pw-form').onsubmit = async e => {
     e.preventDefault();
@@ -2649,6 +3165,61 @@ async function renderSettingsPage() {
     };
   });
 }
+
+const SERVER_TEMPLATES = {
+  'survival-voice': {
+    engine: 'FABRIC', version: '1.21.1', java: '21', memory_mb: 4096, cpus: 2,
+    ports: [{ host: 25565, target: 25565, protocol: 'tcp' }, { host: 24454, target: 24454, protocol: 'udp' }],
+    tags: ['survival', 'voice'], card_color: '#22c55e',
+  },
+  industrial: {
+    engine: 'NEOFORGE', version: '1.21.1', java: '21', memory_mb: 6144, cpus: 4,
+    ports: [{ host: 25565, target: 25565, protocol: 'tcp' }],
+    tags: ['industrial', 'tech'], card_color: '#f59e0b',
+  },
+  horror: {
+    engine: 'FORGE', version: '1.20.1', java: '17', memory_mb: 4096, cpus: 2,
+    ports: [{ host: 25565, target: 25565, protocol: 'tcp' }, { host: 24454, target: 24454, protocol: 'udp' }],
+    tags: ['horror', 'voice'], card_color: '#dc2626',
+  },
+  psychological: {
+    engine: 'FABRIC', version: '1.21.1', java: '21', memory_mb: 4096, cpus: 2,
+    ports: [{ host: 25565, target: 25565, protocol: 'tcp' }, { host: 24454, target: 24454, protocol: 'udp' }],
+    tags: ['psychological', 'atmosphere'], card_color: '#8b5cf6',
+  },
+  'vanilla-plus': {
+    engine: 'PAPER', version: '1.21.1', java: '21', memory_mb: 3072, cpus: 2,
+    ports: [{ host: 25565, target: 25565, protocol: 'tcp' }],
+    tags: ['vanilla+', 'survival'], card_color: '#38bdf8',
+  },
+};
+
+const _tplSel = $('#c-template');
+if (_tplSel) {
+  _tplSel.onchange = () => {
+    const t = SERVER_TEMPLATES[_tplSel.value];
+    if (!t) return;
+    const form = $('#create-form');
+    if (!form) return;
+    $('#c-engine').value = t.engine;
+    $('#c-version').value = t.version;
+    $('#c-java').value = t.java;
+    if (form.memory_mb) form.memory_mb.value = t.memory_mb;
+    if (form.cpus) form.cpus.value = t.cpus;
+    const portsBox = $('#create-ports');
+    if (portsBox) {
+      portsBox.innerHTML = '';
+      t.ports.forEach(p => addPortRow(portsBox, p));
+    }
+    populateVersionSelect($('#c-version-select'), $('#c-version'), t.engine, t.version);
+    updateCreateModHint();
+    notice(`Applied template: ${_tplSel.options[_tplSel.selectedIndex].text}`);
+  };
+}
+
+// Live server search filter
+const _srvSearch = $('#server-search');
+if (_srvSearch) _srvSearch.oninput = () => renderServers();
 
 // Liquid Glass mouse-proximity edge sheen / refraction effect (single active element, no inheritance bleed)
 let _lastGlassEl = null;

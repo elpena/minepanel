@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "minepanel_map",
+  "version": "0.1.0",
+  "name": "MinePanel Terrain Map",
+  "description": "Lightweight server-side terrain map scanner for MinePanel.",
+  "authors": ["MinePanel"],
+  "environment": "server",
+  "entrypoints": {
+    "server": ["dev.minepanel.map.MinePanelMap"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~${mc_version}",
+    "java": ">=${java_release}",
+    "fabric-api": "*"
+  }
+}

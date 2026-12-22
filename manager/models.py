@@ -107,6 +107,9 @@ class ServerSpec(BaseModel):
     players: list[Player] = Field(default_factory=list, max_length=1000)
     require_mod: bool = False
     library_mods: list[str] = Field(default_factory=list, max_length=256)
+    tags: list[str] = Field(default_factory=list, max_length=12)
+    card_color: str = Field(default='', max_length=16)
+    tag_color: str = Field(default='', max_length=16)
     eula: bool = False
 
     @field_validator('library_mods')
@@ -161,6 +164,9 @@ class ServerUpdate(BaseModel):
     sftp_port: int | None = Field(default=None, ge=1024, le=65535)
     backup: BackupConfig | None = None
     library_mods: list[str] | None = Field(default=None, max_length=256)
+    tags: list[str] | None = Field(default=None, max_length=12)
+    card_color: str | None = Field(default=None, max_length=16)
+    tag_color: str | None = Field(default=None, max_length=16)
 
     @field_validator('library_mods')
     @classmethod
@@ -179,6 +185,9 @@ class LibraryModUpdate(BaseModel):
 
 class ServerModsUpdate(BaseModel):
     library_mods: list[str] = Field(default_factory=list, max_length=256)
+    tags: list[str] = Field(default_factory=list, max_length=12)
+    card_color: str = Field(default='', max_length=16)
+    tag_color: str = Field(default='', max_length=16)
 
     @field_validator('library_mods')
     @classmethod

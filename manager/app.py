@@ -992,7 +992,7 @@ def create_app(root=None, runtime=None):
             new_pw_hash = hash_sftp_password(updates['sftp_password'])
 
         merged = dict(current)
-        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods'):
+        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods', 'tags', 'card_color', 'tag_color'):
             if field in updates and updates[field] is not None:
                 merged[field] = updates[field]
         merged.pop('sftp_password_hash', None)
@@ -1010,7 +1010,7 @@ def create_app(root=None, runtime=None):
 
         final_spec = dict(current)
         v_dump = validated.model_dump()
-        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods'):
+        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods', 'tags', 'card_color', 'tag_color'):
             final_spec[field] = v_dump[field]
         final_spec['engine_version'] = merged_ev
         final_spec['sftp_password_hash'] = new_pw_hash
@@ -1022,9 +1022,12 @@ def create_app(root=None, runtime=None):
                 raise HTTPException(422, 'SFTP port conflicts with game ports')
             requested.add((final_spec['sftp_port'], 'tcp'))
 
+        def _norm_cf(k, v):
+            return (v or 'minecraft') if k == 'sftp_user' else v
+
         container_fields = ('memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port')
         needs_reconfigure = (
-            any(final_spec.get(k) != current.get(k) for k in container_fields)
+            any(_norm_cf(k, final_spec.get(k)) != _norm_cf(k, current.get(k)) for k in container_fields)
             or new_pw_hash != existing_pw_hash
         )
         mods_changed = (final_spec.get('library_mods') or []) != (current.get('library_mods') or [])
@@ -1115,6 +1118,118 @@ def create_app(root=None, runtime=None):
     @app.get('/api/servers/{sid}/metrics', dependencies=[Depends(session)])
     def server_metrics(sid: str, window: int = 300):
         return metrics.get_metrics(get(sid), window=window)
+
+    @app.get('/api/servers/{sid}/map/terrain.png', dependencies=[Depends(session)])
+    def server_map_terrain(sid: str):
+        row = get(sid)
+        png = runtime.data_path(sid, row['spec']) / 'minepanel-map' / 'overworld.png'
+        if not png.is_file():
+            raise HTTPException(404, 'Terrain map snapshot not generated yet')
+        return FileResponse(png, media_type='image/png')
+
+    @app.get('/api/servers/{sid}/map', dependencies=[Depends(session)])
+    def server_map(sid: str):
+        row = get(sid)
+        with store.db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS player_coords (server TEXT, player TEXT, dim TEXT, x REAL, y REAL, z REAL, t REAL)')
+            db.execute('CREATE INDEX IF NOT EXISTS idx_pcoords_st ON player_coords(server, t)')
+            # Auto-purge coordinate logs older than 7 days
+            cutoff = time.time() - 7 * 86400
+            db.execute('DELETE FROM player_coords WHERE server=? AND t<?', (sid, cutoff))
+        live = []
+        if runtime.status(sid) == 'running':
+            try:
+                lcode, lout = runtime.console(sid, 'list')
+                names = []
+                if lcode == 0 and lout and ':' in lout:
+                    part = lout.split(':', 1)[1].strip()
+                    names = [n.strip() for n in re.split(r'[,\s]+', part) if n.strip() and NAME_RE.fullmatch(n.strip())]
+                now = time.time()
+                for name in names:
+                    pcode, pout = runtime.console(sid, f'data get entity {name} Pos')
+                    m = re.search(r'\[\s*([-\d.]+)[dDfF]?\s*,\s*([-\d.]+)[dDfF]?\s*,\s*([-\d.]+)[dDfF]?\s*\]', pout or '')
+                    if pcode != 0 or not m:
+                        continue
+                    x, y, z = round(float(m.group(1)), 1), round(float(m.group(2)), 1), round(float(m.group(3)), 1)
+                    dcode, dout = runtime.console(sid, f'data get entity {name} Dimension')
+                    dm = re.search(r'"([^"]+)"', dout or '')
+                    dim = dm.group(1) if dcode == 0 and dm else 'minecraft:overworld'
+                    bed = None
+                    try:
+                        bxc, bxo = runtime.console(sid, f'data get entity {name} SpawnX')
+                        byc, byo = runtime.console(sid, f'data get entity {name} SpawnY')
+                        bzc, bzo = runtime.console(sid, f'data get entity {name} SpawnZ')
+                        bxm = re.search(r':\s*(-?\d+)', bxo or '')
+                        bym = re.search(r':\s*(-?\d+)', byo or '')
+                        bzm = re.search(r':\s*(-?\d+)', bzo or '')
+                        if bxc == 0 and byc == 0 and bzc == 0 and bxm and bym and bzm:
+                            bed = {'x': int(bxm.group(1)), 'y': int(bym.group(1)), 'z': int(bzm.group(1))}
+                    except Exception:
+                        bed = None
+                    live.append({'player': name, 'dim': dim, 'x': x, 'y': y, 'z': z, 't': now, 'bed': bed})
+                    with store.db() as db:
+                        db.execute('INSERT INTO player_coords VALUES(?,?,?,?,?,?,?)', (sid, name, dim, x, y, z, now))
+            except Exception:
+                pass
+        with store.db() as db:
+            rows = db.execute(
+                'SELECT player, dim, x, y, z, t FROM player_coords WHERE server=? ORDER BY t DESC LIMIT 500',
+                (sid,),
+            ).fetchall()
+        history = [dict(r) for r in rows]
+        terrain = None
+        try:
+            meta_p = runtime.data_path(sid, row['spec']) / 'minepanel-map' / 'meta.json'
+            if meta_p.is_file():
+                terrain = json.loads(meta_p.read_text())
+        except Exception:
+            terrain = None
+        return {'players': live, 'history': history, 'retention_days': 7, 'terrain': terrain}
+
+    @app.post('/api/servers/{sid}/map/purge', dependencies=[Depends(session)])
+    def server_map_purge(sid: str):
+        get(sid)
+        with store.db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS player_coords (server TEXT, player TEXT, dim TEXT, x REAL, y REAL, z REAL, t REAL)')
+            cur = db.execute('DELETE FROM player_coords WHERE server=?', (sid,))
+            removed = cur.rowcount if cur.rowcount is not None else 0
+        return {'ok': True, 'removed': removed}
+
+    @app.post('/api/servers/{sid}/quick-action', dependencies=[Depends(session)])
+    def server_quick_action(sid: str, body: dict):
+        get(sid)
+        if runtime.status(sid) != 'running':
+            raise HTTPException(409, 'Server is not running')
+        player = str(body.get('player', '')).strip()
+        act = str(body.get('action', '')).strip().lower()
+        if not NAME_RE.fullmatch(player):
+            raise HTTPException(400, 'Invalid player username')
+        if act == 'kick':
+            reason = str(body.get('reason', 'Kicked by admin')).strip()[:120] or 'Kicked by admin'
+            cmd = f'kick {player} {reason}'
+        elif act == 'tp':
+            target = str(body.get('target', '')).strip()
+            if target and NAME_RE.fullmatch(target):
+                cmd = f'tp {player} {target}'
+            else:
+                try:
+                    x, y, z = float(body['x']), float(body['y']), float(body['z'])
+                except (KeyError, ValueError, TypeError):
+                    raise HTTPException(400, 'Provide valid X, Y, Z coordinates or a target player')
+                cmd = f'tp {player} {x:.1f} {y:.1f} {z:.1f}'
+        elif act == 'give':
+            item = str(body.get('item', '')).strip()
+            if not re.fullmatch(r'[a-z0-9_]+(?::[a-z0-9_]+)?', item):
+                raise HTTPException(400, 'Invalid item ID (e.g. minecraft:diamond)')
+            try:
+                count = max(1, min(640, int(body.get('count', 1))))
+            except (ValueError, TypeError):
+                count = 1
+            cmd = f'give {player} {item} {count}'
+        else:
+            raise HTTPException(400, 'Action must be kick, tp, or give')
+        code, output = runtime.console(sid, cmd)
+        return {'ok': code == 0, 'command': cmd, 'output': output}
 
     @app.get('/api/servers/{sid}/commands', dependencies=[Depends(session)])
     def server_commands(sid: str):
@@ -1308,6 +1423,37 @@ def create_app(root=None, runtime=None):
                 db.execute('UPDATE servers SET spec=? WHERE id=?', (json.dumps(spec), sid))
             sync_whitelist(sid, spec)
         return {'ok': True}
+
+    @app.get('/api/servers/{sid}/files/search', dependencies=[Depends(session)])
+    def search_files(sid: str, q: str = ''):
+        row = get(sid)
+        term = q.strip().lower()
+        if len(term) < 2:
+            raise HTTPException(400, 'Enter at least 2 characters to search')
+        base = runtime.data_path(sid, row['spec'])
+        skip_dirs = {'world', 'world_nether', 'world_the_end', 'libraries', 'versions', '.cache', '.fabric', 'mods', 'plugins'}
+        text_exts = {'.properties', '.json', '.yml', '.yaml', '.toml', '.txt', '.cfg', '.conf', '.ini', '.log', '.mcmeta', '.snbt'}
+        matches = []
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith('.git')]
+            for fname in filenames:
+                if Path(fname).suffix.lower() not in text_exts:
+                    continue
+                fp = Path(dirpath) / fname
+                try:
+                    st = fp.lstat()
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > 2 * 1024 * 1024:
+                        continue
+                    rel = fp.relative_to(base).as_posix()
+                    with fp.open('r', encoding='utf-8', errors='ignore') as fh:
+                        for idx, line in enumerate(fh, 1):
+                            if term in line.lower():
+                                matches.append({'path': rel, 'line': idx, 'snippet': line.strip()[:180]})
+                                if len(matches) >= 50:
+                                    return {'query': q, 'matches': matches, 'truncated': True}
+                except OSError:
+                    continue
+        return {'query': q, 'matches': matches, 'truncated': False}
 
     @app.get('/api/servers/{sid}/files', dependencies=[Depends(session)])
     def files(sid: str, path: str = '.'):
@@ -1636,6 +1782,85 @@ def create_app(root=None, runtime=None):
                 shutil.rmtree(staging, ignore_errors=True)
 
         return schedule(sid, 'restoring', run)
+
+    def _init_users_table():
+        with store.db() as db:
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS panel_users ('
+                'username TEXT PRIMARY KEY, password_hash TEXT, '
+                'permissions TEXT, server_ids TEXT, created_at REAL)'
+            )
+
+    @app.get('/api/users', dependencies=[Depends(session)])
+    def list_panel_users():
+        _init_users_table()
+        with store.db() as db:
+            rows = db.execute('SELECT username, permissions, server_ids, created_at FROM panel_users ORDER BY username').fetchall()
+        return [
+            {
+                'username': r['username'],
+                'permissions': json.loads(r['permissions'] or '[]'),
+                'server_ids': json.loads(r['server_ids'] or '[]'),
+                'created_at': r['created_at'],
+            }
+            for r in rows
+        ]
+
+    @app.post('/api/users', status_code=201, dependencies=[Depends(session)])
+    def create_panel_user(body: dict):
+        _init_users_table()
+        username = str(body.get('username', '')).strip().lower()
+        password = str(body.get('password', ''))
+        if not re.fullmatch(r'[a-z][a-z0-9_-]{2,31}', username) or username == 'admin':
+            raise HTTPException(400, 'Username must be 3-32 lowercase letters/numbers/underscores (not "admin")')
+        if len(password) < 8:
+            raise HTTPException(400, 'Password must be at least 8 characters')
+        allowed_perms = {'view', 'modify', 'create', 'delete', 'manage_ips', 'manage_users'}
+        perms = sorted(set(p for p in (body.get('permissions') or []) if p in allowed_perms))
+        server_ids = [str(s).strip() for s in (body.get('server_ids') or []) if str(s).strip()]
+        with store.db() as db:
+            if db.execute('SELECT 1 FROM panel_users WHERE username=?', (username,)).fetchone():
+                raise HTTPException(409, 'User already exists')
+            db.execute(
+                'INSERT INTO panel_users VALUES(?,?,?,?,?)',
+                (username, hash_password(password), json.dumps(perms), json.dumps(server_ids), time.time()),
+            )
+        return {'username': username, 'permissions': perms, 'server_ids': server_ids}
+
+    @app.put('/api/users/{username}', dependencies=[Depends(session)])
+    def update_panel_user(username: str, body: dict):
+        _init_users_table()
+        username = username.strip().lower()
+        allowed_perms = {'view', 'modify', 'create', 'delete', 'manage_ips', 'manage_users'}
+        with store.db() as db:
+            row = db.execute('SELECT * FROM panel_users WHERE username=?', (username,)).fetchone()
+            if not row:
+                raise HTTPException(404, 'User not found')
+            pw_hash = row['password_hash']
+            if body.get('password'):
+                if len(str(body['password'])) < 8:
+                    raise HTTPException(400, 'Password must be at least 8 characters')
+                pw_hash = hash_password(str(body['password']))
+            perms = json.loads(row['permissions'] or '[]')
+            if 'permissions' in body:
+                perms = sorted(set(p for p in (body.get('permissions') or []) if p in allowed_perms))
+            sids = json.loads(row['server_ids'] or '[]')
+            if 'server_ids' in body:
+                sids = [str(s).strip() for s in (body.get('server_ids') or []) if str(s).strip()]
+            db.execute(
+                'UPDATE panel_users SET password_hash=?, permissions=?, server_ids=? WHERE username=?',
+                (pw_hash, json.dumps(perms), json.dumps(sids), username),
+            )
+        return {'username': username, 'permissions': perms, 'server_ids': sids}
+
+    @app.delete('/api/users/{username}', dependencies=[Depends(session)])
+    def delete_panel_user(username: str):
+        _init_users_table()
+        with store.db() as db:
+            cur = db.execute('DELETE FROM panel_users WHERE username=?', (username.strip().lower(),))
+            if cur.rowcount == 0:
+                raise HTTPException(404, 'User not found')
+        return {'ok': True}
 
     @app.get('/api/settings/background', dependencies=[Depends(session)])
     def get_background():

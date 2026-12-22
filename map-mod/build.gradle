@@ -1,0 +1,34 @@
+plugins {
+    id 'fabric-loom'
+}
+
+def mcVer = project.property('mc_version')
+def loaderVer = project.property('loader_version')
+def fapiVer = project.property('fapi_version')
+def javaRel = Integer.parseInt(project.property('java_release').toString())
+
+group = 'dev.minepanel'
+version = '0.1.0'
+base {
+    archivesName = "minepanel-map-fabric-${mcVer}"
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mcVer}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${loaderVer}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${fapiVer}"
+}
+
+processResources {
+    inputs.property 'mc_version', mcVer
+    inputs.property 'java_release', javaRel
+    filesMatching('fabric.mod.json') {
+        expand([mc_version: mcVer, java_release: javaRel])
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = javaRel
+}

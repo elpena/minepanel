@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="manager/static/logo.png" alt="MinePanel logo" width="96">
+  <img src="manager/static/logo.png" alt="MinePanel logo" width="140">
 </p>
 
-# MinePanel
+<h1 align="center">MinePanel</h1>
 
 A self-hosted control panel for **Minecraft Java servers on Docker** — create isolated Vanilla, Paper, Fabric, Quilt, Forge, NeoForge and SpongeVanilla servers from a web dashboard, manage mods and players, monitor performance, and protect your servers with an in-game **email + password login mod**.
 

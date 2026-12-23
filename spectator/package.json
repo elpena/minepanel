@@ -1,0 +1,15 @@
+{
+  "name": "minepanel-spectator",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Optional lightweight WebGL spectator bot sidecar for MinePanel (mineflayer + prismarine-viewer).",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "canvas": "^2.11.2",
+    "mineflayer": "^4.23.0",
+    "prismarine-viewer": "^1.32.0"
+  }
+}

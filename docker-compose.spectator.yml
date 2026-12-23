@@ -1,0 +1,26 @@
+# Optional MinePanel 3D Spectator CCTV sidecar (mineflayer + prismarine-viewer).
+# Zero resource usage unless you start it:
+#   docker compose -f docker-compose.spectator.yml up -d --build
+#
+# Note: The target Minecraft server must allow offline/bot joins (or whitelist MC_USER),
+# and you should put MC_USER in /gamemode spectator <MC_USER> and /spectate <player>.
+
+services:
+  spectator:
+    build:
+      context: ./spectator
+    image: minepanel-spectator:local
+    container_name: minepanel-spectator
+    restart: unless-stopped
+    ports:
+      - "${SPECTATOR_PORT:-3007}:3007"
+    environment:
+      - MC_HOST=${MC_HOST:-host.docker.internal}
+      - MC_PORT=${MC_PORT:-25565}
+      - MC_USER=${MC_USER:-MinePanelCCTV}
+      - MC_VERSION=${MC_VERSION:-1.21.1}
+      - VIEWER_PORT=3007
+      - VIEW_DISTANCE=${VIEW_DISTANCE:-4}
+      - FIRST_PERSON=true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

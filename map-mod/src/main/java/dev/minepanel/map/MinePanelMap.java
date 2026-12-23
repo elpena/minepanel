@@ -6,7 +6,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.MapColor;
 import org.slf4j.Logger;
@@ -21,26 +23,68 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 
 /**
- * Server-side terrain scanner for MinePanel.
- * Renders a shaded top-down PNG around the active player (or world spawn)
- * into <server>/minepanel-map/overworld.png + meta.json every ~5 seconds.
- * Players do NOT need to install this mod.
+ * Lightweight, zero-lag server-side terrain scanner & 20-TPS CCTV camera follower for MinePanel.
  */
 public final class MinePanelMap implements DedicatedServerModInitializer {
     private static final Logger LOG = LoggerFactory.getLogger("minepanel-map");
-    private static final int RADIUS = 256;          // 512 x 512 blocks
-    private static final int STEP = 2;              // 1 pixel = 2x2 blocks
-    private static final int SIZE = (RADIUS * 2) / STEP; // 256 x 256 PNG
-    private static final int INTERVAL_TICKS = 200;  // ~10 seconds
+    private static final int RADIUS = 128;               // 256 x 256 blocks
+    private static final int STEP = 2;                   // 1 pixel = 2x2 blocks
+    private static final int SIZE = (RADIUS * 2) / STEP; // 128 x 128 PNG
+    private static final int INTERVAL_TICKS = 100;       // ~5 seconds
     private int ticks = 0;
+    private int cctvPollTicks = 0;
+    private String cctvTarget = null;
+    private boolean cctvFirstPerson = true;
 
     @Override
     public void onInitializeServer() {
-        LOG.info("MinePanel Terrain Map scanner initialized (server-side only)");
+        LOG.info("MinePanel Terrain Map + 20-TPS CCTV Follow initialized");
         ServerTickEvents.END_SERVER_TICK.register(this::onTick);
     }
 
+    private void updateCctvFollow(MinecraftServer server) {
+        if (++cctvPollTicks >= 10) {
+            cctvPollTicks = 0;
+            Path cfg = server.getServerDirectory().resolve("minepanel-map").resolve("cctv.txt");
+            if (Files.isRegularFile(cfg)) {
+                try {
+                    String raw = Files.readString(cfg, StandardCharsets.UTF_8).trim();
+                    if (!raw.isEmpty()) {
+                        String[] parts = raw.split("\\|", 2);
+                        cctvTarget = parts[0].trim();
+                        cctvFirstPerson = parts.length < 2 || !"third".equalsIgnoreCase(parts[1].trim());
+                    } else {
+                        cctvTarget = null;
+                    }
+                } catch (IOException ignored) {
+                    cctvTarget = null;
+                }
+            } else {
+                cctvTarget = null;
+            }
+        }
+        if (cctvTarget == null || cctvTarget.isEmpty()) return;
+        ServerPlayer bot = server.getPlayerList().getPlayerByName("MinePanelCCTV");
+        ServerPlayer target = server.getPlayerList().getPlayerByName(cctvTarget);
+        if (bot == null || target == null || bot == target) return;
+        if (bot.gameMode.getGameModeForPlayer() != GameType.SPECTATOR) {
+            bot.setGameMode(GameType.SPECTATOR);
+        }
+        float yaw = target.getYRot();
+        float pitch = target.getXRot();
+        double yawRad = Math.toRadians(yaw);
+        double lookX = -Math.sin(yawRad);
+        double lookZ = Math.cos(yawRad);
+        double dist = cctvFirstPerson ? 0.55 : -3.5;
+        double dy = cctvFirstPerson ? 0.0 : 0.85;
+        double tx = target.getX() + lookX * dist;
+        double ty = target.getY() + dy;
+        double tz = target.getZ() + lookZ * dist;
+        bot.teleportTo(target.serverLevel(), tx, ty, tz, yaw, pitch);
+    }
+
     private void onTick(MinecraftServer server) {
+        updateCctvFollow(server);
         if (++ticks < INTERVAL_TICKS) return;
         ticks = 0;
         ServerLevel level = server.overworld();
@@ -58,28 +102,46 @@ public final class MinePanelMap implements DedicatedServerModInitializer {
 
         int minX = cx - RADIUS;
         int minZ = cz - RADIUS;
-        BufferedImage img = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
+        int[][] heights = new int[SIZE][SIZE];
+        int[][] colors = new int[SIZE][SIZE];
+        boolean[][] loaded = new boolean[SIZE][SIZE];
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
         for (int px = 0; px < SIZE; px++) {
             int wx = minX + px * STEP;
-            int prevY = Integer.MIN_VALUE;
             for (int pz = 0; pz < SIZE; pz++) {
                 int wz = minZ + pz * STEP;
-                int y = level.getHeight(Heightmap.Types.WORLD_SURFACE, wx, wz) - 1;
+                LevelChunk chunk = level.getChunkSource().getChunkNow(wx >> 4, wz >> 4);
+                if (chunk == null) continue;
+                int y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, wx & 15, wz & 15);
                 pos.set(wx, Math.max(level.getMinBuildHeight(), y), wz);
-                BlockState state = level.getBlockState(pos);
+                BlockState state = chunk.getBlockState(pos);
                 MapColor mc = state.getMapColor(level, pos);
-                int rgb = (mc == null || mc == MapColor.NONE) ? 0x162032 : mc.col;
+                heights[px][pz] = y;
+                colors[px][pz] = (mc == null || mc == MapColor.NONE) ? 0x162032 : mc.col;
+                loaded[px][pz] = true;
+            }
+        }
 
-                // Subtle topographic height shading
-                double shade = 1.0;
-                if (prevY != Integer.MIN_VALUE) {
-                    if (y > prevY) shade = 1.18;
-                    else if (y < prevY) shade = 0.80;
+        BufferedImage img = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);
+        for (int px = 0; px < SIZE; px++) {
+            for (int pz = 0; pz < SIZE; pz++) {
+                if (!loaded[px][pz]) {
+                    img.setRGB(px, pz, 0x00000000);
+                    continue;
                 }
-                prevY = y;
-
+                int y = heights[px][pz];
+                int rgb = colors[px][pz];
+                double shade = 1.0;
+                if (pz > 0 && loaded[px][pz - 1]) {
+                    int dy = y - heights[px][pz - 1];
+                    shade += Math.max(-0.22, Math.min(0.22, dy * 0.045));
+                }
+                if (px > 0 && loaded[px - 1][pz]) {
+                    int dx = y - heights[px - 1][pz];
+                    shade += Math.max(-0.14, Math.min(0.14, dx * 0.03));
+                }
+                shade += Math.max(-0.12, Math.min(0.16, (y - 68) * 0.003));
                 int r = clamp((int) (((rgb >> 16) & 255) * shade));
                 int g = clamp((int) (((rgb >> 8) & 255) * shade));
                 int b = clamp((int) ((rgb & 255) * shade));

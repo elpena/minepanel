@@ -217,7 +217,7 @@ class Runtime:
             'TYPE': spec['engine'],
             'VERSION': spec['version'],
             'MEMORY': f"{spec['memory_mb'] - max(512, spec['memory_mb'] // 4)}M",
-            'ONLINE_MODE': 'TRUE',
+            'ONLINE_MODE': 'TRUE' if spec.get('online_mode', True) else 'FALSE',
             'ENABLE_WHITELIST': 'TRUE',
             'ENFORCE_WHITELIST': 'TRUE',
             'ENABLE_RCON': 'TRUE',

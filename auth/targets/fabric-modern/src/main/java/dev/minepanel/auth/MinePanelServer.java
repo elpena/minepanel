@@ -41,6 +41,7 @@ public final class MinePanelServer {
     public void initialize() {
         this.api = new AuthApi(AuthConfig.load());
         ServerConfigurationConnectionEvents.CONFIGURE.register((handler, server) -> {
+            if ("MinePanelCCTV".equals(handler.getOwner().getName())) { return; }
             if (!ServerConfigurationNetworking.canSend(handler, PromptPayload.ID)) {
                 handler.disconnect(Component.literal("This server requires the MinePanel Fabric authentication mod."));
                 return;

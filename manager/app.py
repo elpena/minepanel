@@ -417,9 +417,17 @@ def create_app(root=None, runtime=None):
         for p in players:
             db.execute('INSERT INTO players VALUES(?,?,?,?,?)', (sid, p.uuid, p.name, p.email, hash_password(p.password)))
 
+    def offline_uuid(name: str) -> str:
+        digest = bytearray(hashlib.md5(f'OfflinePlayer:{name}'.encode('utf-8')).digest())
+        digest[6] = (digest[6] & 0x0F) | 0x30
+        digest[8] = (digest[8] & 0x3F) | 0x80
+        return str(UUID(bytes=bytes(digest)))
+
     def resolve_player_uuid(p: Player) -> Player:
         if p.uuid:
             return p
+        if getattr(p, 'offline', False):
+            return p.model_copy(update={'uuid': offline_uuid(p.name)})
         resolved = lookup_uuid(p.name)
         return p.model_copy(update={'uuid': resolved['uuid']})
 
@@ -992,7 +1000,7 @@ def create_app(root=None, runtime=None):
             new_pw_hash = hash_sftp_password(updates['sftp_password'])
 
         merged = dict(current)
-        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods', 'tags', 'card_color', 'tag_color'):
+        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'online_mode', 'library_mods', 'tags', 'card_color', 'tag_color'):
             if field in updates and updates[field] is not None:
                 merged[field] = updates[field]
         merged.pop('sftp_password_hash', None)
@@ -1010,7 +1018,7 @@ def create_app(root=None, runtime=None):
 
         final_spec = dict(current)
         v_dump = validated.model_dump()
-        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'library_mods', 'tags', 'card_color', 'tag_color'):
+        for field in ('name', 'memory_mb', 'cpus', 'java', 'version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'backup', 'online_mode', 'library_mods', 'tags', 'card_color', 'tag_color'):
             final_spec[field] = v_dump[field]
         final_spec['engine_version'] = merged_ev
         final_spec['sftp_password_hash'] = new_pw_hash
@@ -1025,7 +1033,7 @@ def create_app(root=None, runtime=None):
         def _norm_cf(k, v):
             return (v or 'minecraft') if k == 'sftp_user' else v
 
-        container_fields = ('memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port')
+        container_fields = ('memory_mb', 'cpus', 'java', 'version', 'engine_version', 'ports', 'sftp_user', 'sftp_key', 'sftp_port', 'online_mode')
         needs_reconfigure = (
             any(_norm_cf(k, final_spec.get(k)) != _norm_cf(k, current.get(k)) for k in container_fields)
             or new_pw_hash != existing_pw_hash
@@ -1056,6 +1064,18 @@ def create_app(root=None, runtime=None):
                 except ValueError as err:
                     raise HTTPException(400, str(err))
             return JSONResponse(status_code=200, content=public(get(sid)))
+
+        # Auto-sync player offline UUIDs when switching to online_mode=False
+        if final_spec.get('online_mode') is False and current.get('online_mode', True) is not False:
+            with store.db() as db:
+                prows = db.execute('SELECT uuid, name FROM players WHERE server=?', (sid,)).fetchall()
+                for old_uuid, pname in prows:
+                    d = bytearray(hashlib.md5(f'OfflinePlayer:{pname}'.encode('utf-8')).digest())
+                    d[6] = (d[6] & 0x0f) | 0x30
+                    d[8] = (d[8] & 0x3f) | 0x80
+                    new_uuid = str(UUID(bytes=bytes(d)))
+                    if old_uuid != new_uuid:
+                        db.execute('UPDATE OR IGNORE players SET uuid=? WHERE server=? AND uuid=?', (new_uuid, sid, old_uuid))
 
         def reconfig():
             runtime.stop_all(sid)
@@ -1118,6 +1138,165 @@ def create_app(root=None, runtime=None):
     @app.get('/api/servers/{sid}/metrics', dependencies=[Depends(session)])
     def server_metrics(sid: str, window: int = 300):
         return metrics.get_metrics(get(sid), window=window)
+
+    @app.get('/api/servers/{sid}/bluemap/{rel_path:path}', dependencies=[Depends(session)])
+    def server_bluemap_file(sid: str, rel_path: str = 'index.html'):
+        get(sid)
+        base = (root / 'servers' / sid / 'data' / 'bluemap' / 'web').resolve()
+        rel = (rel_path or 'index.html').lstrip('/')
+        if rel == 'maps/world/live/players.json':
+            players_out = []
+            if runtime.status(sid) == 'running':
+                try:
+                    lcode, lout = runtime.console(sid, 'list')
+                    names = []
+                    if lcode == 0 and lout and ':' in lout:
+                        part = lout.split(':', 1)[1].strip()
+                        names = [n.strip() for n in re.split(r'[,\s]+', part) if n.strip() and NAME_RE.fullmatch(n.strip()) and n.strip() != 'MinePanelCCTV']
+                    for name in names:
+                        pcode, pout = runtime.console(sid, f'data get entity {name} Pos')
+                        m = re.search(r'\[\s*([-\d.]+)[dDfF]?\s*,\s*([-\d.]+)[dDfF]?\s*,\s*([-\d.]+)[dDfF]?\s*\]', pout or '')
+                        if pcode != 0 or not m:
+                            continue
+                        x, y, z = round(float(m.group(1)), 1), round(float(m.group(2)), 1), round(float(m.group(3)), 1)
+                        dcode, dout = runtime.console(sid, f'data get entity {name} Dimension')
+                        dm = re.search(r'"([^"]+)"', dout or '')
+                        dim = dm.group(1) if dcode == 0 and dm else 'minecraft:overworld'
+                        if dim != 'minecraft:overworld':
+                            continue
+                        yaw, pitch = 0.0, 0.0
+                        try:
+                            rcode, rout = runtime.console(sid, f'data get entity {name} Rotation')
+                            rm = re.search(r'\[\s*([-\d.]+)[dDfF]?\s*,\s*([-\d.]+)[dDfF]?\s*\]', rout or '')
+                            if rcode == 0 and rm:
+                                yaw, pitch = float(rm.group(1)), float(rm.group(2))
+                        except Exception:
+                            pass
+                        # Persist bed coordinates whenever available
+                        try:
+                            bxc, bxo = runtime.console(sid, f'data get entity {name} SpawnX')
+                            byc, byo = runtime.console(sid, f'data get entity {name} SpawnY')
+                            bzc, bzo = runtime.console(sid, f'data get entity {name} SpawnZ')
+                            bxm = re.search(r':\s*(-?\d+)', bxo or '')
+                            bym = re.search(r':\s*(-?\d+)', byo or '')
+                            bzm = re.search(r':\s*(-?\d+)', bzo or '')
+                            if bxc == 0 and byc == 0 and bzc == 0 and bxm and bym and bzm:
+                                with store.db() as db:
+                                    db.execute('CREATE TABLE IF NOT EXISTS player_beds (server TEXT, player TEXT, x INT, y INT, z INT, t REAL, PRIMARY KEY(server, player))')
+                                    db.execute('INSERT OR REPLACE INTO player_beds VALUES (?,?,?,?,?,?)', (sid, name, int(bxm.group(1)), int(bym.group(1)), int(bzm.group(1)), time.time()))
+                        except Exception:
+                            pass
+                        # Deterministic UUID for BlueMap skin lookup
+                        d = bytearray(hashlib.md5(f'OfflinePlayer:{name}'.encode('utf-8')).digest())
+                        d[6] = (d[6] & 0x0f) | 0x30
+                        d[8] = (d[8] & 0x3f) | 0x80
+                        players_out.append({
+                            'uuid': str(UUID(bytes=bytes(d))),
+                            'name': name,
+                            'foreign': False,
+                            'position': {'x': x, 'y': y, 'z': z},
+                            'rotation': {'pitch': pitch, 'yaw': yaw, 'roll': 0},
+                        })
+                except Exception:
+                    pass
+            return JSONResponse({'players': players_out})
+
+        if rel == 'maps/world/live/markers.json':
+            bed_markers = {}
+            death_markers = {}
+            with store.db() as db:
+                db.execute('CREATE TABLE IF NOT EXISTS player_beds (server TEXT, player TEXT, x INT, y INT, z INT, t REAL, PRIMARY KEY(server, player))')
+                db.execute('CREATE TABLE IF NOT EXISTS death_events (id INTEGER PRIMARY KEY AUTOINCREMENT, server TEXT, player TEXT, reason TEXT, x REAL, y REAL, z REAL, t REAL)')
+                for pname, bx, by, bz in db.execute('SELECT player, x, y, z FROM player_beds WHERE server=?', (sid,)).fetchall():
+                    bed_markers[f'bed_{pname}'] = {
+                        'type': 'poi',
+                        'position': {'x': bx, 'y': by, 'z': bz},
+                        'label': f"🛏 {pname}'s Bed",
+                        'listed': True,
+                    }
+                for did, pname, reason, dx, dy, dz, dt in db.execute('SELECT id, player, reason, x, y, z, t FROM death_events WHERE server=? ORDER BY t DESC LIMIT 50', (sid,)).fetchall():
+                    death_markers[f'death_{did}'] = {
+                        'type': 'poi',
+                        'position': {'x': dx, 'y': dy, 'z': dz},
+                        'label': f"✖ {pname}: {reason}",
+                        'listed': True,
+                    }
+            # Scan latest logs for new death messages and record last known position
+            try:
+                raw_logs = runtime.logs(sid, tail=120) if hasattr(runtime, 'logs') else ''
+                death_kws = ('was slain by', 'was shot by', 'fell from', 'drowned', 'burned to death', 'tried to swim in lava', 'blew up', 'hit the ground too hard', 'suffocated', 'starved', 'was killed')
+                with store.db() as db:
+                    for line in (raw_logs or '').splitlines():
+                        msg = re.sub(r'^\[[^\]]+\]\s*\[[^\]]+\]:\s*', '', line).strip()
+                        if not msg or not any(kw in msg for kw in death_kws):
+                            continue
+                        pname = msg.split()[0]
+                        if not NAME_RE.fullmatch(pname):
+                            continue
+                        exists = db.execute('SELECT 1 FROM death_events WHERE server=? AND player=? AND reason=?', (sid, pname, msg)).fetchone()
+                        if exists:
+                            continue
+                        coord = db.execute('SELECT x, y, z FROM player_coords WHERE server=? AND player=? ORDER BY t DESC LIMIT 1', (sid, pname)).fetchone()
+                        dx, dy, dz = coord if coord else (0, 80, 0)
+                        cur = db.execute('INSERT INTO death_events (server, player, reason, x, y, z, t) VALUES (?,?,?,?,?,?,?)', (sid, pname, msg, dx, dy, dz, time.time()))
+                        death_markers[f'death_{cur.lastrowid}'] = {
+                            'type': 'poi',
+                            'position': {'x': dx, 'y': dy, 'z': dz},
+                            'label': f"✖ {msg}",
+                            'listed': True,
+                        }
+            except Exception:
+                pass
+            # Optional nearby mobs around online players (toggleable in BlueMap markers menu)
+            mob_markers = {}
+            if runtime.status(sid) == 'running':
+                try:
+                    lcode, lout = runtime.console(sid, 'list')
+                    names = []
+                    if lcode == 0 and lout and ':' in lout:
+                        part = lout.split(':', 1)[1].strip()
+                        names = [n.strip() for n in re.split(r'[,\s]+', part) if n.strip() and NAME_RE.fullmatch(n.strip()) and n.strip() != 'MinePanelCCTV']
+                    seen_mobs = 0
+                    for name in names:
+                        mcode, mout = runtime.console(sid, f'execute at {name} run data get entity @e[type=!player,distance=..32,limit=12,sort=nearest] Pos')
+                        if mcode == 0 and mout:
+                            for mm in re.finditer(r'([A-Za-z0-9_ ]+?) has the following entity data:\s*\[\s*([-\d.]+)[dDfF]?\s*,\s*([-\d.]+)[dDfF]?\s*,\s*([-\d.]+)[dDfF]?\s*\]', mout):
+                                seen_mobs += 1
+                                mob_markers[f'mob_{seen_mobs}'] = {
+                                    'type': 'poi',
+                                    'position': {'x': round(float(mm.group(2)), 1), 'y': round(float(mm.group(3)), 1), 'z': round(float(mm.group(4)), 1)},
+                                    'label': mm.group(1).strip(),
+                                    'listed': True,
+                                }
+                except Exception:
+                    pass
+            return JSONResponse({
+                'beds': {'label': 'Beds', 'toggleable': True, 'defaultHidden': False, 'sorting': 1, 'markers': bed_markers},
+                'deaths': {'label': 'Deaths / Kills', 'toggleable': True, 'defaultHidden': False, 'sorting': 2, 'markers': death_markers},
+                'mobs': {'label': 'Nearby Mobs', 'toggleable': True, 'defaultHidden': True, 'sorting': 3, 'markers': mob_markers},
+            })
+
+        target = (base / rel).resolve()
+        if not target.is_relative_to(base):
+            raise HTTPException(404, 'BlueMap asset not found')
+        is_gz = False
+        if not target.is_file():
+            gz_target = target.with_name(target.name + '.gz')
+            if gz_target.is_relative_to(base) and gz_target.is_file():
+                target = gz_target
+                is_gz = True
+            else:
+                raise HTTPException(404, 'BlueMap asset not found')
+        headers = {}
+        media_type = None
+        orig_name = target.name[:-3] if is_gz else target.name
+        if is_gz or target.name.endswith('.gz'):
+            headers['Content-Encoding'] = 'gzip'
+        if orig_name.endswith('.json'):
+            media_type = 'application/json'
+        elif orig_name.endswith('.prbm'):
+            media_type = 'application/octet-stream'
+        return FileResponse(target, media_type=media_type, headers=headers)
 
     @app.get('/api/servers/{sid}/map/terrain.png', dependencies=[Depends(session)])
     def server_map_terrain(sid: str):
@@ -1186,6 +1365,285 @@ def create_app(root=None, runtime=None):
             terrain = None
         return {'players': live, 'history': history, 'retention_days': 7, 'terrain': terrain}
 
+    def log_action(server: str, actor: str, actor_type: str, action: str, target: str = '', details: str = ''):
+        try:
+            with store.db() as db:
+                db.execute(
+                    'CREATE TABLE IF NOT EXISTS action_logs ('
+                    'id INTEGER PRIMARY KEY AUTOINCREMENT, server TEXT, actor TEXT, '
+                    'actor_type TEXT, action TEXT, target TEXT, details TEXT, t REAL)'
+                )
+                db.execute(
+                    'INSERT INTO action_logs (server, actor, actor_type, action, target, details, t) '
+                    'VALUES (?,?,?,?,?,?,?)',
+                    (server, actor[:64], actor_type[:16], action[:64], target[:128], details[:500], time.time()),
+                )
+        except Exception:
+            pass
+
+    def _cctv_name(sid: str) -> str:
+        return f'mp-{sid}-cctv'
+
+    def _cctv_port(sid: str) -> int:
+        # Deterministic per-server port in 3100-3899 range to avoid collisions
+        return 3100 + (int(hashlib.sha1(sid.encode()).hexdigest()[:6], 16) % 800)
+
+    @app.get('/api/servers/{sid}/cctv', dependencies=[Depends(session)])
+    def server_cctv_status(sid: str):
+        get(sid)
+        cname = _cctv_name(sid)
+        port = _cctv_port(sid)
+        running = False
+        try:
+            import docker
+            client = docker.from_env()
+            c = client.containers.get(cname)
+            running = (c.status == 'running')
+        except Exception:
+            running = False
+        online = []
+        if runtime.status(sid) == 'running':
+            try:
+                code, out = runtime.console(sid, 'list')
+                if code == 0 and ':' in out:
+                    names = out.split(':', 1)[1].strip()
+                    online = [n.strip() for n in names.split(',') if n.strip() and n.strip() != 'MinePanelCCTV']
+            except Exception:
+                pass
+        return {'enabled': running, 'container': cname, 'port': port, 'players': online, 'bot_name': 'MinePanelCCTV'}
+
+    @app.post('/api/servers/{sid}/cctv/start', dependencies=[Depends(session)])
+    def server_cctv_start(sid: str, body: dict | None = None):
+        row = get(sid)
+        if runtime.status(sid) != 'running':
+            raise HTTPException(409, 'Start the Minecraft server first')
+        first_person = True
+        if isinstance(body, dict) and 'first_person' in body:
+            first_person = bool(body.get('first_person'))
+        cname = _cctv_name(sid)
+        port = _cctv_port(sid)
+        mc_version = str(row['spec'].get('version') or '1.21.1')
+        game_container = f'mp-{sid}-game'
+        try:
+            import docker
+            client = docker.from_env()
+            # Ensure image exists or fail with clear message
+            try:
+                client.images.get('minepanel-spectator:local')
+            except Exception:
+                raise HTTPException(
+                    409,
+                    'Spectator image minepanel-spectator:local is not built yet. '
+                    'Run: docker compose -f docker-compose.spectator.yml build'
+                )
+            try:
+                old = client.containers.get(cname)
+                old.remove(force=True)
+            except Exception:
+                pass
+            # Attach to game container network if possible
+            net = None
+            try:
+                gc = client.containers.get(game_container)
+                nets = list((gc.attrs.get('NetworkSettings', {}).get('Networks') or {}).keys())
+                net = nets[0] if nets else None
+            except Exception:
+                net = None
+            env = {
+                'MC_HOST': game_container if net else 'host.docker.internal',
+                'MC_PORT': '25565',
+                'MC_USER': 'MinePanelCCTV',
+                'MC_VERSION': mc_version,
+                'VIEWER_PORT': '3007',
+                'VIEW_DISTANCE': '4',
+                'FIRST_PERSON': 'true' if first_person else 'false',
+            }
+            kwargs = {
+                'name': cname,
+                'detach': True,
+                'restart_policy': {'Name': 'unless-stopped'},
+                'environment': env,
+                'ports': {'3007/tcp': port},
+            }
+            if net:
+                kwargs['network'] = net
+            else:
+                kwargs['extra_hosts'] = {'host.docker.internal': 'host-gateway'}
+            client.containers.run('minepanel-spectator:local', **kwargs)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(500, f'Failed to start CCTV container: {exc}')
+        # Auto-whitelist the CCTV bot so it can join without manual file editing
+        try:
+            runtime.console(sid, 'whitelist add MinePanelCCTV')
+            runtime.console(sid, 'whitelist reload')
+        except Exception:
+            pass
+        log_action(sid, 'admin', 'admin', 'cctv_start', cname, f'port {port} (auto-whitelisted MinePanelCCTV)')
+        return {'ok': True, 'enabled': True, 'container': cname, 'port': port}
+
+    _cctv_follow_state: dict[str, dict] = {}
+
+    def _start_cctv_follow(sid: str, player: str, first_person: bool = True):
+        # Write target for the 20-TPS server-side follow handler in minepanel-map (zero RCON spam!)
+        row = get(sid)
+        cfg_dir = runtime.data_path(sid, row['spec']) / 'minepanel-map'
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        mode = 'first' if first_person else 'third'
+        (cfg_dir / 'cctv.txt').write_text(f'{player}|{mode}', encoding='utf-8')
+
+    @app.post('/api/servers/{sid}/cctv/stop', dependencies=[Depends(session)])
+    def server_cctv_stop(sid: str):
+        row = get(sid)
+        try:
+            cfg = runtime.data_path(sid, row['spec']) / 'minepanel-map' / 'cctv.txt'
+            if cfg.is_file():
+                cfg.unlink()
+        except Exception:
+            pass
+        cname = _cctv_name(sid)
+        try:
+            import docker
+            client = docker.from_env()
+            c = client.containers.get(cname)
+            c.remove(force=True)
+        except Exception:
+            pass
+        log_action(sid, 'admin', 'admin', 'cctv_stop', cname, '')
+        return {'ok': True, 'enabled': False, 'container': cname}
+
+    @app.get('/api/servers/{sid}/player/{player}/hud', dependencies=[Depends(session)])
+    def server_player_hud(sid: str, player: str):
+        get(sid)
+        if not NAME_RE.fullmatch(player):
+            raise HTTPException(400, 'Invalid player username')
+        if runtime.status(sid) != 'running':
+            return {'online': False, 'player': player, 'health': 0, 'food': 0, 'xp': 0, 'gamemode': 'unknown', 'selected_slot': 0, 'inventory': []}
+        def _num(field: str, default=0.0):
+            try:
+                c, out = runtime.console(sid, f'data get entity {player} {field}')
+                m = re.search(r':\s*(-?[\d.]+)', out or '')
+                if c == 0 and m:
+                    return float(m.group(1))
+            except Exception:
+                pass
+            return default
+        health = round(_num('Health', 20.0), 1)
+        food = int(_num('foodLevel', 20))
+        xp = int(_num('XpLevel', 0))
+        gm_num = int(_num('playerGameType', 0))
+        gm_map = {0: 'survival', 1: 'creative', 2: 'adventure', 3: 'spectator'}
+        sel = int(_num('SelectedItemSlot', 0))
+        inv = []
+        try:
+            c, out = runtime.console(sid, f'data get entity {player} Inventory')
+            if c == 0 and out:
+                for m in re.finditer(r'\{[^{}]*?id:\s*"([^"]+)"[^{}]*?Slot:\s*(-?\d+)b[^{}]*?(?:count:\s*(\d+))?[^{}]*\}', out):
+                    inv.append({'id': m.group(1), 'slot': int(m.group(2)), 'count': int(m.group(3) or 1)})
+                # Also match alternate SNBT field order (Slot before id)
+                if not inv:
+                    for m in re.finditer(r'\{[^{}]*?Slot:\s*(-?\d+)b[^{}]*?id:\s*"([^"]+)"[^{}]*?(?:count:\s*(\d+))?[^{}]*\}', out):
+                        inv.append({'id': m.group(2), 'slot': int(m.group(1)), 'count': int(m.group(3) or 1)})
+        except Exception:
+            pass
+        return {
+            'online': True,
+            'player': player,
+            'health': health,
+            'food': food,
+            'xp': xp,
+            'gamemode': gm_map.get(gm_num, 'survival'),
+            'selected_slot': sel,
+            'inventory': inv,
+        }
+
+    @app.post('/api/servers/{sid}/cctv/focus', dependencies=[Depends(session)])
+    def server_cctv_focus(sid: str, body: dict):
+        get(sid)
+        if runtime.status(sid) != 'running':
+            raise HTTPException(409, 'Server is not running')
+        player = str(body.get('player', '')).strip()
+        if not NAME_RE.fullmatch(player):
+            raise HTTPException(400, 'Invalid player username')
+        first_person = bool(body.get('first_person', True))
+        # Ensure bot is in spectator mode and start real-time position + yaw/pitch follow loop
+        runtime.console(sid, 'gamemode spectator MinePanelCCTV')
+        offset = '^ ^ ^0.45' if first_person else '^ ^0.8 ^-3.5'
+        code, output = runtime.console(sid, f'execute as MinePanelCCTV at {player} run tp @s {offset} ~ ~')
+        _start_cctv_follow(sid, player, first_person=first_person)
+        log_action(sid, 'admin', 'admin', 'cctv_focus', player, f'MinePanelCCTV -> {player} ({"1st" if first_person else "3rd"} person, live follow)')
+        return {'ok': code == 0, 'player': player, 'first_person': first_person, 'output': output}
+
+    @app.get('/api/servers/{sid}/actions', dependencies=[Depends(session)])
+    def server_actions(sid: str, q: str = '', actor_type: str = 'all', limit: int = 150):
+        get(sid)
+        limit = max(10, min(500, limit))
+        q_low = q.strip().lower()
+        entries: list[dict] = []
+        with store.db() as db:
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS action_logs ('
+                'id INTEGER PRIMARY KEY AUTOINCREMENT, server TEXT, actor TEXT, '
+                'actor_type TEXT, action TEXT, target TEXT, details TEXT, t REAL)'
+            )
+            rows = db.execute(
+                'SELECT actor, actor_type, action, target, details, t FROM action_logs '
+                'WHERE server=? ORDER BY t DESC LIMIT ?',
+                (sid, limit),
+            ).fetchall()
+            for r in rows:
+                entries.append({
+                    'actor': r[0], 'actor_type': r[1], 'action': r[2],
+                    'target': r[3], 'details': r[4], 't': r[5], 'source': 'panel',
+                })
+        # Also scan recent game logs for player & operator events
+        try:
+            raw_logs = runtime.logs(sid, tail=400) if hasattr(runtime, 'logs') else ''
+            for line in reversed((raw_logs or '').splitlines()):
+                if 'RCON Client' in line or 'RCON Listener' in line:
+                    continue
+                m_time = re.match(r'^\[(\d{2}:\d{2}:\d{2})\]', line)
+                ts_label = m_time.group(1) if m_time else ''
+                msg = re.sub(r'^\[[^\]]+\]\s*\[[^\]]+\]:\s*', '', line).strip()
+                if not msg:
+                    continue
+                entry = None
+                if (m := re.match(r'^([A-Za-z0-9_]{2,16}) joined the game$', msg)):
+                    entry = {'actor': m.group(1), 'actor_type': 'player', 'action': 'join', 'target': '', 'details': msg}
+                elif (m := re.match(r'^([A-Za-z0-9_]{2,16}) left the game$', msg)):
+                    entry = {'actor': m.group(1), 'actor_type': 'player', 'action': 'leave', 'target': '', 'details': msg}
+                elif (m := re.match(r'^([A-Za-z0-9_]{2,16}) issued server command:\s*(.+)$', msg)):
+                    entry = {'actor': m.group(1), 'actor_type': 'operator', 'action': 'command', 'target': '', 'details': m.group(2)}
+                elif (m := re.match(r'^\[([A-Za-z0-9_]+):\s*(.+)\]$', msg)):
+                    entry = {'actor': m.group(1), 'actor_type': 'operator', 'action': 'op_action', 'target': '', 'details': m.group(2)}
+                elif 'Made ' in msg and 'server operator' in msg:
+                    entry = {'actor': 'server', 'actor_type': 'operator', 'action': 'op_change', 'target': '', 'details': msg}
+                elif 'Kicked ' in msg or 'Banned ' in msg or 'slain by' in msg or 'fell from' in msg:
+                    entry = {'actor': msg.split()[0], 'actor_type': 'player', 'action': 'event', 'target': '', 'details': msg}
+                if entry:
+                    entry['t'] = None
+                    entry['time_label'] = ts_label
+                    entry['source'] = 'game'
+                    entries.append(entry)
+        except Exception:
+            pass
+        at = actor_type.strip().lower()
+        filtered = []
+        for e in entries:
+            if at == 'admin' and e['actor_type'] not in ('admin', 'operator'):
+                continue
+            if at == 'player' and e['actor_type'] != 'player':
+                continue
+            if q_low:
+                hay = f"{e['actor']} {e['actor_type']} {e['action']} {e['target']} {e['details']}".lower()
+                if q_low not in hay:
+                    continue
+            filtered.append(e)
+            if len(filtered) >= limit:
+                break
+        return {'actions': filtered}
+
     @app.post('/api/servers/{sid}/map/purge', dependencies=[Depends(session)])
     def server_map_purge(sid: str):
         get(sid)
@@ -1193,6 +1651,7 @@ def create_app(root=None, runtime=None):
             db.execute('CREATE TABLE IF NOT EXISTS player_coords (server TEXT, player TEXT, dim TEXT, x REAL, y REAL, z REAL, t REAL)')
             cur = db.execute('DELETE FROM player_coords WHERE server=?', (sid,))
             removed = cur.rowcount if cur.rowcount is not None else 0
+        log_action(sid, 'admin', 'admin', 'map_purge', '', f'Purged {removed} coordinate records')
         return {'ok': True, 'removed': removed}
 
     @app.post('/api/servers/{sid}/quick-action', dependencies=[Depends(session)])
@@ -1229,6 +1688,7 @@ def create_app(root=None, runtime=None):
         else:
             raise HTTPException(400, 'Action must be kick, tp, or give')
         code, output = runtime.console(sid, cmd)
+        log_action(sid, 'admin', 'admin', f'quick_{act}', player, cmd)
         return {'ok': code == 0, 'command': cmd, 'output': output}
 
     @app.get('/api/servers/{sid}/commands', dependencies=[Depends(session)])
@@ -2128,9 +2588,10 @@ def create_app(root=None, runtime=None):
         else:
             response = await call_next(request)
         response.headers['X-Content-Type-Options'] = 'nosniff'
-        response.headers['X-Frame-Options'] = 'DENY'
+        response.headers['X-Frame-Options'] = 'SAMEORIGIN'
         response.headers['Referrer-Policy'] = 'no-referrer'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+        if not request.url.path.startswith('/api/servers/') or '/bluemap/' not in request.url.path:
+            response.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self'; script-src 'self'; frame-src 'self' http: https:; frame-ancestors 'self'"
         response.headers['Cache-Control'] = 'no-store'
         return response
 

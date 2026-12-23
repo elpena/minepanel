@@ -98,3 +98,18 @@ bash deploy/build-auth.sh    # compile login-mod adapters into $PANEL_DATA/artif
 ```
 
 Project layout: `manager/` (FastAPI backend + static UI), `gateway/` (edge TCP/UDP proxy with IP rules), `auth/` (login mod sources for each loader), `deploy/` (systemd unit, helper scripts), `tests/`.
+
+
+## Credits & Acknowledgments
+
+MinePanel builds on the shoulders of many great open-source projects and communities:
+
+- **[Docker](https://www.docker.com/)** & **[Docker Compose](https://docs.docker.com/compose/)** — containerization and isolated per-server networking.
+- **[itzg/docker-minecraft-server](https://github.com/itzg/docker-minecraft-server)** — Minecraft Java server container image.
+- **[PrismarineJS](https://github.com/PrismarineJS)** — **[mineflayer](https://github.com/PrismarineJS/mineflayer)** and **[prismarine-viewer](https://github.com/PrismarineJS/prismarine-viewer)** powering the optional 3D CCTV spectator view.
+- **[Fabric](https://fabricmc.net/)** & **[Fabric API](https://github.com/FabricMC/fabric)** — lightweight modding toolchain.
+- **[Quilt](https://quiltmc.org/)**, **[Minecraft Forge](https://files.minecraftforge.net/)**, **[NeoForge](https://neoforged.net/)**, **[PaperMC](https://papermc.io/)**, and **[SpongePowered / SpongeVanilla](https://www.spongepowered.org/)** — supported server engines and ecosystems.
+- **[FastAPI](https://fastapi.tiangolo.com/)** & **[Uvicorn](https://www.uvicorn.org/)** — Python backend and ASGI server.
+- **[Three.js](https://threejs.org/)** — WebGL 3D rendering in the browser.
+- **[Simple Voice Chat](https://modrepo.de/minecraft/voicechat)** & **[BlueMap](https://bluemap.bluecolored.de/)** — optional server mods/integrations.
+- **[Cloudflare Tunnel (`cloudflared`)](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/)** — optional zero-config HTTPS tunneling.

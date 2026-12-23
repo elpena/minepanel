@@ -1,0 +1,29 @@
+# MinePanel — Windows + Docker Desktop (WSL2) Compose File
+# Usage: docker compose -f docker-compose.windows.yml up -d --build
+# Works on Linux too if you prefer a named volume over /srv/minepanel:
+#   docker compose -f docker-compose.windows.yml up -d --build
+
+services:
+  manager:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: minepanel-manager:local
+    container_name: minepanel
+    restart: unless-stopped
+    ports:
+      - "${PANEL_PORT:-8080}:8080"
+    environment:
+      - DATA_DIR=/data
+      - PANEL_PUBLIC_URL=${PANEL_PUBLIC_URL:-http://127.0.0.1:8080}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - PUBLIC_GAME_HOST=${PUBLIC_GAME_HOST:-127.0.0.1}
+    volumes:
+      - minepanel_data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    env_file:
+      - .env
+
+volumes:
+  minepanel_data:
+    name: minepanel_data

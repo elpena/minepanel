@@ -923,8 +923,8 @@ async function renderDetail() {
       </div>
     </div>
     <nav class="detail-tabs">
-      ${['overview', 'monitoring', 'map', 'mods', 'console', 'files', 'players', 'access', 'backups', 'settings'].map(t =>
-        `<button type="button" class="detail-tab ${detailTab === t ? 'selected' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`
+      ${['overview', 'monitoring', 'map', 'cctv', 'actions', 'mods', 'console', 'files', 'players', 'access', 'backups', 'settings'].map(t =>
+        `<button type="button" class="detail-tab ${detailTab === t ? 'selected' : ''}" data-tab="${t}">${t === 'cctv' ? 'CCTV' : t[0].toUpperCase() + t.slice(1)}</button>`
       ).join('')}
     </nav>
     <div id="detail-body"></div>
@@ -958,6 +958,8 @@ async function renderDetail() {
     if (detailTab === 'overview') await renderTabOverview(s, body);
     else if (detailTab === 'monitoring') await renderTabMonitoring(s, body);
     else if (detailTab === 'map') await renderTabMap(s, body);
+    else if (detailTab === 'cctv') await renderTabCctv(s, body);
+    else if (detailTab === 'actions') await renderTabActions(s, body);
     else if (detailTab === 'mods') await renderTabMods(s, body);
     else if (detailTab === 'console') await renderTabConsole(s, body);
     else if (detailTab === 'files') await renderTabFiles(s, body);
@@ -1329,6 +1331,8 @@ async function renderTabMap(s, body) {
       <div class="row-between">
         <span class="hint">Live player positions &amp; 7-day coordinate log (auto-purged older than 7 days).</span>
         <div class="row-gap">
+          <button type="button" class="btn sm primary" id="map-mode-2d">2D Terrain</button>
+          <button type="button" class="btn sm" id="map-mode-3d">BlueMap 3D</button>
           <button type="button" class="btn sm" id="map-refresh">Refresh</button>
           <button type="button" class="btn sm danger" id="map-purge">Purge coord logs</button>
         </div>
@@ -1359,6 +1363,46 @@ async function renderTabMap(s, body) {
   let mapZoom = 1;
   let mapCenter = null;
 
+  const mode2d = $('#map-mode-2d');
+  const mode3d = $('#map-mode-3d');
+  if (mode2d && mode3d) {
+    mode2d.onclick = () => {
+      mode2d.classList.add('primary');
+      mode3d.classList.remove('primary');
+      renderMapCanvas(lastData);
+    };
+    mode3d.onclick = () => {
+      mode3d.classList.add('primary');
+      mode2d.classList.remove('primary');
+      const box = $('#map-canvas-box');
+      if (box) {
+        const url = `/api/servers/${s.id}/bluemap/index.html`;
+        box.innerHTML = `
+          <div class="stack">
+            <iframe class="cctv-iframe" src="${esc(url)}" title="BlueMap 3D" loading="lazy"></iframe>
+            <span class="hint">Served directly through MinePanel (no extra ports or Docker containers required).</span>
+          </div>`;
+      }
+    };
+  }
+
+  const cctvToggle = $('#cctv-toggle');
+  if (cctvToggle) cctvToggle.onclick = () => {
+    const wrap = $('#cctv-frame-wrap');
+    if (!wrap) return;
+    if (wrap.classList.contains('hidden')) {
+      const url = ($('#cctv-url')?.value || '').trim();
+      if (!/^https?:\/\//i.test(url)) { notice('Enter a valid http:// or https:// viewer URL', true); return; }
+      wrap.innerHTML = `<iframe class="cctv-iframe" src="${esc(url)}" title="CCTV 3D Spectator View" loading="lazy"></iframe>`;
+      wrap.classList.remove('hidden');
+      cctvToggle.textContent = 'Close 3D View';
+    } else {
+      wrap.innerHTML = '';
+      wrap.classList.add('hidden');
+      cctvToggle.textContent = 'Open 3D View';
+    }
+  };
+
   function renderSelected(p) {
     const box = $('#map-selected-box');
     if (!box || !p) return;
@@ -1368,8 +1412,12 @@ async function renderTabMap(s, body) {
         <div><strong>${esc(p.player)}</strong> <span class="hint">(${esc(p.dim)})</span></div>
         <div class="row-between">
           <code>X: ${p.x}  Y: ${p.y}  Z: ${p.z}</code>
-          <button type="button" class="btn sm" id="qa-focus-player">Zoom to player</button>
+          <div class="row-gap">
+            <button type="button" class="btn sm" id="qa-copy-spectate" title="Teleport yourself to this player & focus the map on them">TP to player</button>
+            <button type="button" class="btn sm" id="qa-focus-player">Zoom to player</button>
+          </div>
         </div>
+        <div id="qa-mc-inv" class="stack"><span class="hint">Loading inventory…</span></div>
         <div class="stack">
           <span class="hint">Give item <strong id="qa-item-preview">💎 Diamond</strong></span>
           <div class="cmd-input-wrap">
@@ -1417,9 +1465,50 @@ async function renderTabMap(s, body) {
         notice(err.message, true);
       }
     };
+    const specBtn = $('#qa-copy-spectate');
+    if (specBtn) specBtn.onclick = async () => {
+      let me = localStorage.getItem('mp_admin_mc_user') || '';
+      if (!me) {
+        me = (prompt('Your Minecraft username to teleport to ' + p.player + ':') || '').trim();
+        if (!me) return;
+        localStorage.setItem('mp_admin_mc_user', me);
+      }
+      specBtn.disabled = true;
+      try {
+        await api(`/servers/${s.id}/quick-action`, {
+          method: 'POST',
+          body: { player: me, action: 'tp', target: p.player },
+        });
+        notice(`Teleported ${me} → ${p.player}`);
+        // Also focus the map on that player (both 2D and BlueMap 3D hash)
+        mapCenter = { x: p.x, z: p.z };
+        const bmFrame = $('#map-canvas-box iframe');
+        if (bmFrame) {
+          bmFrame.src = `/api/servers/${s.id}/bluemap/index.html#world:${Math.round(p.x)}:${Math.round(p.y)}:${Math.round(p.z)}:40:0:0.5:0:0:perspective`;
+        } else {
+          renderMapCanvas(lastData);
+        }
+      } catch (err) {
+        notice(err.message, true);
+      } finally {
+        specBtn.disabled = false;
+      }
+    };
     const focusBtn = $('#qa-focus-player');
+    api(`/servers/${s.id}/player/${encodeURIComponent(p.player)}/hud`).then(hud => {
+      const invEl = $('#qa-mc-inv');
+      if (invEl) invEl.innerHTML = renderMcHudHtml(hud, true);
+    }).catch(() => {
+      const invEl = $('#qa-mc-inv');
+      if (invEl) invEl.innerHTML = '<span class="hint">Inventory unavailable.</span>';
+    });
     if (focusBtn) {
       focusBtn.onclick = () => {
+        const bmFrame = $('#map-canvas-box iframe');
+        if (bmFrame) {
+          bmFrame.src = `/api/servers/${s.id}/bluemap/index.html#world:${Math.round(p.x)}:${Math.round(p.y)}:${Math.round(p.z)}:40:0:0.5:0:0:perspective`;
+          return;
+        }
         mapCenter = { x: p.x, z: p.z };
         setZoom(2.5);
       };
@@ -1567,7 +1656,7 @@ async function renderTabMap(s, body) {
   }
 
   const setZoom = z => {
-    mapZoom = Math.max(0.5, Math.min(4, z));
+    mapZoom = Math.max(1, Math.min(4, z));
     const zv = $('#map-zoom-val');
     if (zv) zv.textContent = `${Math.round(mapZoom * 100)}%`;
     loadMap();
@@ -2153,6 +2242,10 @@ async function renderTabPlayers(s, body) {
           <label>Email<input id="ap-email" type="email" required></label>
           <label>Server password (12+ chars)<input id="ap-pw" type="password" minlength="12" required autocomplete="new-password"></label>
         </div>
+        <label class="check">
+          <input type="checkbox" id="ap-offline">
+          Non-premium (offline player — skips Mojang lookup &amp; generates offline UUID)
+        </label>
         <div><button class="btn primary" type="submit">Add player</button></div>
       </form>
     </div>
@@ -2170,6 +2263,7 @@ async function renderTabPlayers(s, body) {
           uuid: $('#ap-uuid').value.trim(),
           email: $('#ap-email').value.trim(),
           password: $('#ap-pw').value,
+          offline: Boolean($('#ap-offline')?.checked),
         },
       });
       notice('Player added to whitelist.');
@@ -2387,6 +2481,7 @@ async function renderTabServerSettings(s, body) {
         <label class="full">SFTP OpenSSH public key<textarea id="sp-sftp-key">${esc(s.spec.sftp_key || '')}</textarea></label>
         <label>New SFTP password (leave blank to keep)<input id="sp-sftp-pw" type="password" minlength="8" autocomplete="new-password"></label>
         <label class="check"><input id="sp-clear-pw" type="checkbox"> Clear stored SFTP password</label>
+        <label class="check full"><input id="sp-online-mode" type="checkbox" ${s.spec.online_mode !== false ? 'checked' : ''}> Online mode (verify Mojang accounts — uncheck for non-premium players &amp; CCTV bot; whitelist + email/password login mod stay active)</label>
       </div>
       <div>
         <h3>Published ports</h3>
@@ -2445,6 +2540,7 @@ async function renderTabServerSettings(s, body) {
       version: $('#sp-ver').value.trim(),
       engine_version: $('#sp-ever').value.trim(),
       sftp_user: ($('#sp-sftp-user').value || 'minecraft').trim(),
+      online_mode: $('#sp-online-mode').checked,
       sftp_port: Number($('#sp-sftp-port').value),
       sftp_key: $('#sp-sftp-key').value.trim(),
       ports: portsFrom(pWrap),
@@ -3617,6 +3713,232 @@ $('#create-form').onsubmit = async e => {
     btn.disabled = false;
   }
 };
+
+function renderMcHudHtml(hud, includeMain = true) {
+  if (!hud || !hud.online) return '<span class="hint">Player offline.</span>';
+  const hearts = `❤️ ${hud.health}/20`;
+  const food = `🍗 ${hud.food}/20`;
+  const xp = `⭐ Lv ${hud.xp}`;
+  const gm = esc((hud.gamemode || 'survival').toUpperCase());
+  const bySlot = {};
+  (hud.inventory || []).forEach(it => { bySlot[it.slot] = it; });
+  const EXTRA_ICONS = {
+    stick: '🥢', oak_log: '🪵', spruce_log: '🪵', birch_log: '🪵', dark_oak_log: '🪵', oak_planks: '🪵',
+    dirt: '🟫', grass_block: '🟩', cobblestone: '🪨', stone: '🪨', sand: '🟨', gravel: '⬜',
+    coal: '⚫', charcoal: '⚫', raw_iron: '🪨', iron_ingot: '🔩', gold_ingot: '🥇', diamond: '💎', emerald: '💚',
+    torch: '🔦', bread: '🍞', apple: '🍎', golden_apple: '🍏', cooked_beef: '🥩', beef: '🥩', porkchop: '🍖',
+    crafting_table: '🧰', furnace: '🔥', chest: '📦', bed: '🛏️', bow: '🏹', arrow: '➹', shield: '🛡️',
+    bucket: '🪣', water_bucket: '💧', lava_bucket: '🌋', bone: '🦴', string: '🧵', feather: '🪶', leather: '🟫',
+    red_mushroom: '🍄', brown_mushroom: '🍄', wheat_seeds: '🌱', wheat: '🌾', sapling: '🌿',
+  };
+  const iconFor = (rawId) => {
+    const clean = String(rawId || '').replace(/^minecraft:/, '');
+    const hit = typeof findMcItem === 'function' ? findMcItem(rawId) : null;
+    if (hit && hit[1]) return hit[1];
+    if (EXTRA_ICONS[clean]) return EXTRA_ICONS[clean];
+    if (clean.includes('sword')) return '⚔️';
+    if (clean.includes('pickaxe')) return '⛏️';
+    if (clean.includes('axe')) return '🪓';
+    if (clean.includes('shovel')) return '🥄';
+    if (clean.includes('hoe')) return '🌿';
+    if (clean.includes('helmet') || clean.includes('chestplate') || clean.includes('leggings') || clean.includes('boots')) return '🛡️';
+    if (clean.includes('bed')) return '🛏️';
+    if (clean.includes('planks') || clean.includes('log')) return '🪵';
+    if (clean.includes('sapling') || clean.includes('leaves')) return '🌿';
+    return '📦';
+  };
+  const slotHtml = (slot) => {
+    const it = bySlot[slot];
+    const sel = (slot >= 0 && slot <= 8 && slot === hud.selected_slot) ? ' sel' : '';
+    if (!it) return `<div class="mc-slot${sel}" title="Empty"></div>`;
+    const short = esc(String(it.id || '').replace(/^minecraft:/, '').replace(/_/g, ' '));
+    const ico = iconFor(it.id);
+    const cnt = it.count > 1 ? `<span class="cnt">${it.count}</span>` : '';
+    return `<div class="mc-slot${sel}" title="${esc(it.id)} ×${it.count}"><span class="mc-ico">${ico}</span>${cnt}</div>`;
+  };
+  const mainRows = includeMain ? `<div class="mc-grid">${Array.from({ length: 27 }, (_, i) => slotHtml(i + 9)).join('')}</div>` : '';
+  const hotbar = `<div class="mc-grid">${Array.from({ length: 9 }, (_, i) => slotHtml(i)).join('')}</div>`;
+  return `
+    <div class="mc-hud">
+      <span>${hearts}</span><span>${food}</span><span>${xp}</span><span class="badge muted">${gm}</span>
+    </div>
+    <div class="mc-inv-wrap">
+      ${mainRows}
+      ${hotbar}
+    </div>
+  `;
+}
+
+async function renderTabCctv(s, body) {
+  body.innerHTML = `
+    <div class="stack">
+      <div class="row-between">
+        <span class="hint">Live 3D spectator feed powered by an optional per-server bot container (<code>MinePanelCCTV</code>).</span>
+        <div class="row-gap">
+          <select id="cctv-cam-mode" class="input" aria-label="Camera mode">
+            <option value="first">1st person</option>
+            <option value="third">3rd person</option>
+          </select>
+          <button type="button" class="btn sm" id="cctv-tab-refresh">Refresh</button>
+          <button type="button" class="btn sm primary" id="cctv-tab-toggle">Enable CCTV</button>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="card stack">
+          <div class="row-between">
+            <h3>Live feed</h3>
+            <span id="cctv-tab-status" class="badge muted">Disabled</span>
+          </div>
+          <div id="cctv-tab-viewer"><p class="hint">Enable CCTV to spin up the spectator container and start the live feed.</p></div>
+          <div id="cctv-tab-hud" class="hidden"></div>
+        </div>
+        <div class="card stack">
+          <h3>Cameras (online players)</h3>
+          <p class="hint">Click a player to switch the spectator camera to them via RCON.</p>
+          <div id="cctv-tab-players" class="stack"><p class="hint">Loading…</p></div>
+        </div>
+      </div>
+    </div>
+  `;
+  const load = async () => {
+    const st = await api(`/servers/${s.id}/cctv`);
+    const badge = $('#cctv-tab-status');
+    const toggle = $('#cctv-tab-toggle');
+    const viewer = $('#cctv-tab-viewer');
+    const list = $('#cctv-tab-players');
+    if (!badge || !toggle || !viewer || !list) return;
+    if (st.enabled) {
+      badge.textContent = `Live :${st.port}`;
+      badge.className = 'badge';
+      toggle.textContent = 'Disable CCTV';
+      toggle.className = 'btn sm danger';
+      const url = `http://${location.hostname}:${st.port}`;
+      if (!viewer.querySelector('iframe')) {
+        viewer.innerHTML = `<iframe class="cctv-iframe" src="${esc(url)}" title="CCTV Live Feed" loading="lazy"></iframe>`;
+      }
+    } else {
+      badge.textContent = 'Disabled';
+      badge.className = 'badge muted';
+      toggle.textContent = 'Enable CCTV';
+      toggle.className = 'btn sm primary';
+      viewer.innerHTML = '<p class="hint">CCTV container is stopped (0 CPU / RAM). Click <strong>Enable CCTV</strong> to start it automatically.</p>';
+    }
+    const players = st.players || [];
+    if (!players.length) {
+      list.innerHTML = '<p class="hint">No players online right now.</p>';
+    } else {
+      list.innerHTML = players.map(p =>
+        `<button type="button" class="btn sm cctv-cam-btn" data-player="${esc(p)}">CAM — ${esc(p)}</button>`
+      ).join('');
+      $$('.cctv-cam-btn').forEach(btn => {
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const firstPerson = ($('#cctv-cam-mode')?.value || 'first') === 'first';
+            await api(`/servers/${s.id}/cctv/focus`, { method: 'POST', body: { player: btn.dataset.player, first_person: firstPerson } });
+            notice(`CCTV live-tracking ${btn.dataset.player} (${firstPerson ? '1st' : '3rd'} person)`);
+            const hudEl = $('#cctv-tab-hud');
+            if (hudEl) {
+              hudEl.classList.remove('hidden');
+              api(`/servers/${s.id}/player/${encodeURIComponent(btn.dataset.player)}/hud`).then(hud => {
+                hudEl.innerHTML = renderMcHudHtml(hud, false);
+              }).catch(() => {});
+            }
+          } catch (err) {
+            notice(err.message, true);
+          } finally {
+            btn.disabled = false;
+          }
+        };
+      });
+    }
+    toggle.onclick = async () => {
+      toggle.disabled = true;
+      try {
+        if (st.enabled) {
+          await api(`/servers/${s.id}/cctv/stop`, { method: 'POST' });
+          notice('CCTV disabled and container removed');
+        } else {
+          if (!confirm("Enabling CCTV will automatically add 'MinePanelCCTV' to this server's whitelist and start the spectator bot container. Proceed?")) {
+            toggle.disabled = false;
+            return;
+          }
+          const firstPerson = ($('#cctv-cam-mode')?.value || 'first') === 'first';
+          await api(`/servers/${s.id}/cctv/start`, { method: 'POST', body: { first_person: firstPerson } });
+          notice(`CCTV enabled (${firstPerson ? '1st' : '3rd'} person) — MinePanelCCTV whitelisted & starting`);
+        }
+        await load();
+      } catch (err) {
+        notice(err.message, true);
+      } finally {
+        toggle.disabled = false;
+      }
+    };
+  };
+  $('#cctv-tab-refresh').onclick = load;
+  await load();
+}
+
+async function renderTabActions(s, body) {
+  body.innerHTML = `
+    <div class="section-bar">
+      <div class="hint">Scrollable log of player, operator, and admin actions.</div>
+      <div class="row-actions">
+        <input id="act-search" class="input" type="search" placeholder="Search player, admin, command, or event..." autocomplete="off">
+        <button type="button" class="btn sm act-filter primary" data-at="all">All</button>
+        <button type="button" class="btn sm act-filter" data-at="admin">Admins / Ops</button>
+        <button type="button" class="btn sm act-filter" data-at="player">Players</button>
+        <button type="button" id="act-refresh" class="btn sm">Refresh</button>
+      </div>
+    </div>
+    <div class="card actions-scroll">
+      <table class="data-table">
+        <thead>
+          <tr><th>Time</th><th>Actor</th><th>Type</th><th>Action</th><th>Details</th></tr>
+        </thead>
+        <tbody id="act-tbody"><tr><td colspan="5" class="hint">Loading...</td></tr></tbody>
+      </table>
+    </div>
+  `;
+  let curFilter = 'all';
+  const load = async () => {
+    const q = encodeURIComponent($('#act-search')?.value.trim() || '');
+    const data = await api(`/servers/${s.id}/actions?q=${q}&actor_type=${curFilter}&limit=200`);
+    const rows = data.actions || [];
+    const tb = $('#act-tbody');
+    if (!tb) return;
+    if (!rows.length) {
+      tb.innerHTML = '<tr><td colspan="5" class="hint">No matching actions found.</td></tr>';
+      return;
+    }
+    tb.innerHTML = rows.map(a => {
+      const ts = a.t ? new Date(a.t * 1000).toLocaleString() : (a.time_label || '-');
+      const det = [a.target, a.details].filter(Boolean).join(' — ');
+      const badgeCls = (a.actor_type === 'admin' || a.actor_type === 'operator') ? 'badge' : 'badge muted';
+      return `<tr>
+        <td class="mono">${esc(ts)}</td>
+        <td><strong>${esc(a.actor || '-')}</strong></td>
+        <td><span class="${badgeCls}">${esc(a.actor_type || 'system')}</span></td>
+        <td class="mono">${esc(a.action || '-')}</td>
+        <td>${esc(det || '-')}</td>
+      </tr>`;
+    }).join('');
+  };
+  let timer = null;
+  $('#act-search').oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(load, 220);
+  };
+  $('#act-refresh').onclick = load;
+  $$('.act-filter').forEach(btn => {
+    btn.onclick = () => {
+      curFilter = btn.dataset.at;
+      $$('.act-filter').forEach(b => b.classList.toggle('primary', b === btn));
+      load();
+    };
+  });
+  await load();
+}
 
 window.addEventListener('hashchange', () => {
   setRoute(parseRoute());

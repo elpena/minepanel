@@ -26,6 +26,7 @@ class Player(BaseModel):
     uuid: str = Field(default='', max_length=36)
     email: str = Field(min_length=3, max_length=254)
     password: str = Field(min_length=12, max_length=256)
+    offline: bool = False
 
     @field_validator('uuid')
     @classmethod
@@ -106,6 +107,7 @@ class ServerSpec(BaseModel):
     rules: Rules = Field(default_factory=Rules)
     players: list[Player] = Field(default_factory=list, max_length=1000)
     require_mod: bool = False
+    online_mode: bool = True
     library_mods: list[str] = Field(default_factory=list, max_length=256)
     tags: list[str] = Field(default_factory=list, max_length=12)
     card_color: str = Field(default='', max_length=16)
@@ -163,6 +165,7 @@ class ServerUpdate(BaseModel):
     clear_sftp_password: bool = False
     sftp_port: int | None = Field(default=None, ge=1024, le=65535)
     backup: BackupConfig | None = None
+    online_mode: bool | None = None
     library_mods: list[str] | None = Field(default=None, max_length=256)
     tags: list[str] | None = Field(default=None, max_length=12)
     card_color: str | None = Field(default=None, max_length=16)

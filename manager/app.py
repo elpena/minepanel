@@ -1513,6 +1513,20 @@ def create_app(root=None, runtime=None):
         log_action(sid, 'admin', 'admin', 'cctv_stop', cname, '')
         return {'ok': True, 'enabled': False, 'container': cname}
 
+    @app.get('/api/mc-icon/{item_id}')
+    def mc_icon(item_id: str):
+        clean = re.sub(r'[^a-z0-9_]', '', item_id.lower().replace('minecraft:', ''))
+        base = Path(__file__).parent / 'static' / 'mc-icons'
+        for folder in ('item', 'block', 'hud'):
+            cand = base / folder / f'{clean}.png'
+            if cand.is_file():
+                return FileResponse(cand, media_type='image/png', headers={'Cache-Control': 'public, max-age=86400'})
+        # Common suffix fallback (e.g. oak_log -> oak_log_top or planks)
+        for cand in (base / 'block' / f'{clean}_side.png', base / 'block' / f'{clean}_top.png', base / 'block' / f'{clean}_front.png', base / 'item' / 'barrier.png'):
+            if cand.is_file():
+                return FileResponse(cand, media_type='image/png', headers={'Cache-Control': 'public, max-age=86400'})
+        raise HTTPException(404, 'Icon not found')
+
     @app.get('/api/servers/{sid}/player/{player}/hud', dependencies=[Depends(session)])
     def server_player_hud(sid: str, player: str):
         get(sid)
@@ -1538,13 +1552,29 @@ def create_app(root=None, runtime=None):
         inv = []
         try:
             c, out = runtime.console(sid, f'data get entity {player} Inventory')
-            if c == 0 and out:
-                for m in re.finditer(r'\{[^{}]*?id:\s*"([^"]+)"[^{}]*?Slot:\s*(-?\d+)b[^{}]*?(?:count:\s*(\d+))?[^{}]*\}', out):
-                    inv.append({'id': m.group(1), 'slot': int(m.group(2)), 'count': int(m.group(3) or 1)})
-                # Also match alternate SNBT field order (Slot before id)
-                if not inv:
-                    for m in re.finditer(r'\{[^{}]*?Slot:\s*(-?\d+)b[^{}]*?id:\s*"([^"]+)"[^{}]*?(?:count:\s*(\d+))?[^{}]*\}', out):
-                        inv.append({'id': m.group(2), 'slot': int(m.group(1)), 'count': int(m.group(3) or 1)})
+            if c == 0 and out and '[' in out:
+                body = out[out.find('[') + 1:out.rfind(']')]
+                depth = 0
+                start = -1
+                for i, ch in enumerate(body):
+                    if ch == '{':
+                        if depth == 0:
+                            start = i
+                        depth += 1
+                    elif ch == '}':
+                        depth -= 1
+                        if depth == 0 and start >= 0:
+                            chunk = body[start:i + 1]
+                            start = -1
+                            m_id = re.search(r'id:\s*"([^"]+)"', chunk)
+                            m_sl = re.search(r'Slot:\s*(-?\d+)b', chunk)
+                            m_ct = re.search(r'count:\s*(\d+)', chunk)
+                            if m_id and m_sl:
+                                inv.append({
+                                    'id': m_id.group(1),
+                                    'slot': int(m_sl.group(1)),
+                                    'count': int(m_ct.group(1)) if m_ct else 1,
+                                })
         except Exception:
             pass
         return {

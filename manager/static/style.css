@@ -1614,3 +1614,38 @@ textarea {
   font-size: 1.25rem;
   line-height: 1;
 }
+
+/* Crisp pixelated Minecraft HUD & item icons */
+.mc-hud-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.mc-hud-ico {
+  width: 16px;
+  height: 16px;
+  image-rendering: pixelated;
+  vertical-align: middle;
+}
+.mc-item-ico {
+  width: 24px;
+  height: 24px;
+  image-rendering: pixelated;
+  display: block;
+}
+
+/* Docker status pill matching live server indicator */
+#pill-docker.live {
+  border-color: rgba(74, 222, 128, 0.38);
+  color: #bbf7d0;
+  background: rgba(22, 163, 74, 0.14);
+}
+#pill-docker .dot-indicator {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+#pill-docker .dot-indicator.danger {
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
+}

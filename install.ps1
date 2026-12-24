@@ -88,6 +88,8 @@ if (-not (Test-Path $envFile)) {
     }
     $demoChoice = Read-Host "`nInstall the demo server (Fabric 1.21.1 survival + voice chat)? [y/N]"
     $installDemo = if ($demoChoice -match '^[yY]') { "true" } else { "false" }
+    $specChoice = Read-Host "Would you like to install the spectator bot? This will appear on the management UI of the server, it can be installed later anyways [y/N]"
+    $installSpectator = if ($specChoice -match '^[yY]') { "true" } else { "false" }
     $secret = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 48 | ForEach-Object { [char]$_ })
     $adminPw = -join ((48..57) + (65..90) + (97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })
     @"
@@ -129,6 +131,10 @@ if ($Mode -eq "docker") {
     docker compose -f (Join-Path $PSScriptRoot "docker-compose.windows.yml") up -d --build
     if ($LASTEXITCODE -ne 0) {
         throw "Docker Compose failed. Ensure Docker Desktop (WSL2) is running."
+    }
+    if ($installSpectator -eq "true") {
+        Write-Host "==> Building optional CCTV spectator bot image..." -ForegroundColor Cyan
+        docker compose -f (Join-Path $PSScriptRoot "docker-compose.spectator.yml") build
     }
     Show-Summary
 } else {

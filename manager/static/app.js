@@ -230,10 +230,12 @@ function updateTopPills(serversList, diag) {
   const dp = $('#pill-docker');
   if (diag && diag.docker && diag.docker.ok) {
     dp.classList.remove('danger');
-    dp.textContent = 'Docker: healthy';
+    dp.classList.add('live');
+    dp.innerHTML = '<span class="dot-indicator live"></span>Docker: healthy';
   } else {
+    dp.classList.remove('live');
     dp.classList.add('danger');
-    dp.textContent = 'Docker: unreachable';
+    dp.innerHTML = '<span class="dot-indicator danger"></span>Docker: unreachable';
   }
   const diskPill = $('#pill-disk');
   if (diskPill && diag && diag.disk) {
@@ -1419,7 +1421,7 @@ async function renderTabMap(s, body) {
         </div>
         <div id="qa-mc-inv" class="stack"><span class="hint">Loading inventory…</span></div>
         <div class="stack">
-          <span class="hint">Give item <strong id="qa-item-preview">💎 Diamond</strong></span>
+          <span class="hint">Give item <strong id="qa-item-preview"><img class="mc-hud-ico" src="/api/mc-icon/diamond" alt="Diamond"> Diamond</strong></span>
           <div class="cmd-input-wrap">
             <div id="qa-item-ac" class="cmd-ac" hidden></div>
             <input id="qa-item" placeholder="Search item (e.g. diamond, elytra, torch)" value="minecraft:diamond" autocomplete="off">
@@ -1495,13 +1497,23 @@ async function renderTabMap(s, body) {
       }
     };
     const focusBtn = $('#qa-focus-player');
-    api(`/servers/${s.id}/player/${encodeURIComponent(p.player)}/hud`).then(hud => {
+    const refreshHud = () => api(`/servers/${s.id}/player/${encodeURIComponent(p.player)}/hud`).then(hud => {
       const invEl = $('#qa-mc-inv');
       if (invEl) invEl.innerHTML = renderMcHudHtml(hud, true);
     }).catch(() => {
       const invEl = $('#qa-mc-inv');
       if (invEl) invEl.innerHTML = '<span class="hint">Inventory unavailable.</span>';
     });
+    refreshHud();
+    if (window._mpHudTimer) clearInterval(window._mpHudTimer);
+    window._mpHudTimer = setInterval(() => {
+      if (detailTab !== 'map' || !document.body.contains($('#qa-mc-inv'))) {
+        clearInterval(window._mpHudTimer);
+        window._mpHudTimer = null;
+        return;
+      }
+      refreshHud();
+    }, 2000);
     if (focusBtn) {
       focusBtn.onclick = () => {
         const bmFrame = $('#map-canvas-box iframe');
@@ -1519,7 +1531,9 @@ async function renderTabMap(s, body) {
     const qp = $('#qa-item-preview');
     const updatePreview = val => {
       const hit = findMcItem(val);
-      if (qp) qp.textContent = hit ? `${hit[1]} ${hit[2]}` : (val ? `📦 ${val}` : '');
+      const clean = encodeURIComponent(String(hit ? hit[0] : val).replace(/^minecraft:/, ''));
+      const label = hit ? hit[2] : val;
+      if (qp) qp.innerHTML = val ? `<img class="mc-hud-ico" src="/api/mc-icon/${clean}" alt=""> ${esc(label)}` : '';
     };
     if (qi && qaAc) {
       qi.oninput = () => {
@@ -3716,51 +3730,28 @@ $('#create-form').onsubmit = async e => {
 
 function renderMcHudHtml(hud, includeMain = true) {
   if (!hud || !hud.online) return '<span class="hint">Player offline.</span>';
-  const hearts = `❤️ ${hud.health}/20`;
-  const food = `🍗 ${hud.food}/20`;
-  const xp = `⭐ Lv ${hud.xp}`;
+  const hearts = `<img class="mc-hud-ico" src="/mc-icons/hud/heart.png" alt="HP"> ${hud.health}/20`;
+  const food = `<img class="mc-hud-ico" src="/mc-icons/hud/food.png" alt="Food"> ${hud.food}/20`;
+  const xp = `<img class="mc-hud-ico" src="/mc-icons/hud/xp.png" alt="XP"> Lv ${hud.xp}`;
   const gm = esc((hud.gamemode || 'survival').toUpperCase());
   const bySlot = {};
   (hud.inventory || []).forEach(it => { bySlot[it.slot] = it; });
-  const EXTRA_ICONS = {
-    stick: '🥢', oak_log: '🪵', spruce_log: '🪵', birch_log: '🪵', dark_oak_log: '🪵', oak_planks: '🪵',
-    dirt: '🟫', grass_block: '🟩', cobblestone: '🪨', stone: '🪨', sand: '🟨', gravel: '⬜',
-    coal: '⚫', charcoal: '⚫', raw_iron: '🪨', iron_ingot: '🔩', gold_ingot: '🥇', diamond: '💎', emerald: '💚',
-    torch: '🔦', bread: '🍞', apple: '🍎', golden_apple: '🍏', cooked_beef: '🥩', beef: '🥩', porkchop: '🍖',
-    crafting_table: '🧰', furnace: '🔥', chest: '📦', bed: '🛏️', bow: '🏹', arrow: '➹', shield: '🛡️',
-    bucket: '🪣', water_bucket: '💧', lava_bucket: '🌋', bone: '🦴', string: '🧵', feather: '🪶', leather: '🟫',
-    red_mushroom: '🍄', brown_mushroom: '🍄', wheat_seeds: '🌱', wheat: '🌾', sapling: '🌿',
-  };
-  const iconFor = (rawId) => {
-    const clean = String(rawId || '').replace(/^minecraft:/, '');
-    const hit = typeof findMcItem === 'function' ? findMcItem(rawId) : null;
-    if (hit && hit[1]) return hit[1];
-    if (EXTRA_ICONS[clean]) return EXTRA_ICONS[clean];
-    if (clean.includes('sword')) return '⚔️';
-    if (clean.includes('pickaxe')) return '⛏️';
-    if (clean.includes('axe')) return '🪓';
-    if (clean.includes('shovel')) return '🥄';
-    if (clean.includes('hoe')) return '🌿';
-    if (clean.includes('helmet') || clean.includes('chestplate') || clean.includes('leggings') || clean.includes('boots')) return '🛡️';
-    if (clean.includes('bed')) return '🛏️';
-    if (clean.includes('planks') || clean.includes('log')) return '🪵';
-    if (clean.includes('sapling') || clean.includes('leaves')) return '🌿';
-    return '📦';
-  };
   const slotHtml = (slot) => {
     const it = bySlot[slot];
     const sel = (slot >= 0 && slot <= 8 && slot === hud.selected_slot) ? ' sel' : '';
     if (!it) return `<div class="mc-slot${sel}" title="Empty"></div>`;
-    const short = esc(String(it.id || '').replace(/^minecraft:/, '').replace(/_/g, ' '));
-    const ico = iconFor(it.id);
+    const clean = encodeURIComponent(String(it.id || '').replace(/^minecraft:/, ''));
     const cnt = it.count > 1 ? `<span class="cnt">${it.count}</span>` : '';
-    return `<div class="mc-slot${sel}" title="${esc(it.id)} ×${it.count}"><span class="mc-ico">${ico}</span>${cnt}</div>`;
+    return `<div class="mc-slot${sel}" title="${esc(it.id)} ×${it.count}"><img class="mc-item-ico" src="/api/mc-icon/${clean}" alt="${esc(it.id)}">${cnt}</div>`;
   };
   const mainRows = includeMain ? `<div class="mc-grid">${Array.from({ length: 27 }, (_, i) => slotHtml(i + 9)).join('')}</div>` : '';
   const hotbar = `<div class="mc-grid">${Array.from({ length: 9 }, (_, i) => slotHtml(i)).join('')}</div>`;
   return `
     <div class="mc-hud">
-      <span>${hearts}</span><span>${food}</span><span>${xp}</span><span class="badge muted">${gm}</span>
+      <span class="mc-hud-stat">${hearts}</span>
+      <span class="mc-hud-stat">${food}</span>
+      <span class="mc-hud-stat">${xp}</span>
+      <span class="badge muted">${gm}</span>
     </div>
     <div class="mc-inv-wrap">
       ${mainRows}
@@ -3839,10 +3830,21 @@ async function renderTabCctv(s, body) {
             notice(`CCTV live-tracking ${btn.dataset.player} (${firstPerson ? '1st' : '3rd'} person)`);
             const hudEl = $('#cctv-tab-hud');
             if (hudEl) {
+              const tgt = btn.dataset.player;
               hudEl.classList.remove('hidden');
-              api(`/servers/${s.id}/player/${encodeURIComponent(btn.dataset.player)}/hud`).then(hud => {
-                hudEl.innerHTML = renderMcHudHtml(hud, false);
+              const pullCctvHud = () => api(`/servers/${s.id}/player/${encodeURIComponent(tgt)}/hud`).then(hud => {
+                if (document.body.contains(hudEl)) hudEl.innerHTML = renderMcHudHtml(hud, false);
               }).catch(() => {});
+              pullCctvHud();
+              if (window._mpCctvHudTimer) clearInterval(window._mpCctvHudTimer);
+              window._mpCctvHudTimer = setInterval(() => {
+                if (detailTab !== 'cctv' || !document.body.contains(hudEl)) {
+                  clearInterval(window._mpCctvHudTimer);
+                  window._mpCctvHudTimer = null;
+                  return;
+                }
+                pullCctvHud();
+              }, 2000);
             }
           } catch (err) {
             notice(err.message, true);
